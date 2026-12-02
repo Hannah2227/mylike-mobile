@@ -1,3 +1,5 @@
+import { allowedCover } from './library-format.ts';
+
 const DETAIL_HOST = 'api.amemv.com';
 const MOBILE_AGENT =
   'Mozilla/5.0 (Linux; Android 13; 2210132C Build/TKQ1.220829.002) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Mobile Safari/537.36';
@@ -18,6 +20,7 @@ type VideoResult = Presentation & {
   id: string;
   title: string;
   candidates: string[];
+  coverUrl?: string;
   author?: string;
   size?: { width: number; height: number };
 };
@@ -27,12 +30,15 @@ type GalleryResult = Presentation & {
   title: string;
   images: { candidates: string[]; liveCandidates: string[] }[];
   musicCandidates: string[];
+  coverUrl?: string;
   author?: string;
 };
 
 export type MediaResult = VideoResult | GalleryResult;
 
 class DouyinError extends Error {}
+export class MediaUnavailableError extends DouyinError {}
+export class EmptyMediaDetailError extends DouyinError {}
 
 function object(value: unknown): RecordValue | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -63,6 +69,16 @@ function mediaUrls(...lists: unknown[]): string[] {
   return [...candidates].slice(0, 8);
 }
 
+function firstCover(...lists: unknown[]): string | undefined {
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const value of list) {
+      const url = allowedCover(value);
+      if (url) return url;
+    }
+  }
+}
+
 function displayText(value: unknown) {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
@@ -88,10 +104,19 @@ export function parseMediaDetail(body: string, id: string): MediaResult {
     const status = typeof code === 'number' || (typeof code === 'string' && /^-?\d+$/.test(code))
       ? String(code)
       : '缺失';
+    if (status === '2053') throw new MediaUnavailableError('抖音返回此作品当前不可访问。');
     throw new DouyinError(`抖音未返回成功状态（status_code: ${status}）。`);
   }
   const detail = object(payload.aweme_detail);
-  if (!detail) throw new DouyinError('详情响应没有作品数据，游客请求可能未获放行。');
+  if (!detail || Object.keys(detail).length === 0) {
+    const filter = object(payload.filter_detail);
+    if (filter && (filter.aweme_id == null || filter.aweme_id === id) &&
+      (filter.aweme_id === id || displayText(filter.filter_reason) || displayText(filter.detail_msg))) {
+      throw new MediaUnavailableError('抖音说明此作品当前不可访问。');
+    }
+    if (!filter && (payload.aweme_detail === null || detail)) throw new EmptyMediaDetailError('详情响应没有作品数据，游客请求可能未获放行。');
+    throw new DouyinError('详情响应没有作品数据，游客请求可能未获放行。');
+  }
   if (detail.aweme_id !== id) throw new DouyinError('详情返回了不同的作品 ID，已停止播放。');
   const title = typeof detail.desc === 'string' && detail.desc.trim() ? detail.desc.trim() : '抖音视频';
   const author = displayText(object(detail.author)?.nickname);
@@ -104,12 +129,17 @@ export function parseMediaDetail(body: string, id: string): MediaResult {
     const value = counts?.[field]; if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) statistics[key] = value;
   }
   const common = { id, title, ...(author && { author }), ...(authorAvatar && { authorAvatar }), ...(authorSecUid && { authorSecUid }), ...(Object.keys(statistics).length && { statistics }) };
+  const video = object(detail.video);
+  const videoCover = firstCover(object(video?.cover)?.url_list, object(video?.origin_cover)?.url_list);
   if (Array.isArray(detail.images) && detail.images.length > 0) {
+    let coverUrl = videoCover;
     const images = detail.images.map((value) => {
       const image = object(value);
       const video = object(image?.video);
+      const displayUrls = object(image?.display_image)?.url_list;
+      coverUrl ??= firstCover(image?.url_list, displayUrls);
       return {
-        candidates: mediaUrls(image?.url_list, object(image?.display_image)?.url_list),
+        candidates: mediaUrls(image?.url_list, displayUrls),
         liveCandidates: mediaUrls(
           object(video?.play_addr_h264)?.url_list,
           object(video?.play_addr)?.url_list,
@@ -121,19 +151,18 @@ export function parseMediaDetail(body: string, id: string): MediaResult {
       };
     });
     if (!images.some((image) => image.candidates.length))
-      throw new DouyinError('已取到图集详情，但没有可用的 HTTPS 图片地址。');
+      throw new MediaUnavailableError('已取到图集详情，但没有可用的 HTTPS 图片地址。');
     const music = object(detail.music);
     const matchedSound = object(music?.matched_pgc_sound);
     const musicCandidates = mediaUrls(
       object(music?.play_url)?.url_list, music?.url_list, object(matchedSound?.play_url)?.url_list,
     );
-    return { ...common, images, musicCandidates };
+    return { ...common, images, musicCandidates, ...(coverUrl && { coverUrl }) };
   }
-  const video = object(detail.video);
   const candidates = mediaUrls(object(video?.play_addr_h264)?.url_list, object(video?.play_addr)?.url_list);
-  if (!candidates.length) throw new DouyinError('已取到详情，但没有可用的 HTTPS 视频地址。');
+  if (!candidates.length) throw new MediaUnavailableError('已取到详情，但没有可用的 HTTPS 视频地址。');
   const size = videoSize(video) ?? videoSize(object(video?.play_addr_h264)) ?? videoSize(object(video?.play_addr));
-  return { ...common, candidates, ...(size && { size }) };
+  return { ...common, candidates, ...(size && { size }), ...(videoCover && { coverUrl: videoCover }) };
 }
 
 export async function resolveMedia(id: string, signal?: AbortSignal): Promise<MediaResult> {
@@ -153,7 +182,11 @@ export async function resolveMedia(id: string, signal?: AbortSignal): Promise<Me
       credentials: 'omit',
       signal: controller.signal,
     });
-    if (!response.ok) throw new DouyinError(`详情请求被拒绝（HTTP ${response.status}）。`);
+    if (!response.ok) {
+      const message = `详情请求被拒绝（HTTP ${response.status}）。`;
+      if (response.status === 404 || response.status === 410) throw new MediaUnavailableError(message);
+      throw new DouyinError(message);
+    }
     const body = await response.text();
     if (!body.trim()) throw new DouyinError('详情响应为空。');
     return parseMediaDetail(body, id);

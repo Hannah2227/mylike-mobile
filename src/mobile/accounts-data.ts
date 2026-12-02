@@ -5,8 +5,14 @@ export type LocalAccount = { id: string; label: string; database: string };
 export const accountsSchema = `CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL COLLATE NOCASE UNIQUE,database_name TEXT NOT NULL UNIQUE);
   CREATE TABLE IF NOT EXISTS account_state(key TEXT PRIMARY KEY,value TEXT NOT NULL);`;
 const columns = 'id,label,database_name AS database';
-export async function readAccounts(db: QueryDb, defaultName = 'MyLike') {
+const defaultAccountName = '用户1';
+export async function readAccounts(db: QueryDb, defaultName = defaultAccountName) {
   await db.runAsync('INSERT OR IGNORE INTO accounts VALUES(?,?,?)', ['default', validName(defaultName), 'mylike-mobile.db']);
+  if (!await db.getFirstAsync("SELECT 1 FROM account_state WHERE key='migration:default-name'")) {
+    await db.runAsync(`UPDATE accounts SET label=? WHERE id='default' AND label COLLATE BINARY='MyLike'
+      AND NOT EXISTS(SELECT 1 FROM accounts WHERE label=?)`, [defaultAccountName, defaultAccountName]);
+    await db.runAsync("INSERT OR IGNORE INTO account_state VALUES('migration:default-name','1')");
+  }
   const accounts = await db.getAllAsync<LocalAccount>(`SELECT ${columns} FROM accounts ORDER BY CASE WHEN id='default' THEN 0 ELSE 1 END,rowid`);
   const saved = await db.getFirstAsync<{ value: string }>("SELECT value FROM account_state WHERE key='active'");
   const active = accounts.find(row => row.id === saved?.value) ?? accounts.find(row => row.id === 'default')!;

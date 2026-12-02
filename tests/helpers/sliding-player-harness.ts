@@ -13,14 +13,15 @@ const compiled = ts.transpileModule(readFileSync(new URL('../../src/mobile/Slidi
 export function slidingPlayerHarness(initial = 0, count = 20) {
   let cursor = 0; let clock = 0; const hooks: any[] = []; const effects: (() => void)[] = [];
   const rn: (() => void)[] = []; const ui: (() => void)[] = []; const cells: any[] = []; const animations: any[] = [];
-  const motions: boolean[] = []; const commits: number[] = []; const targets: { index: number | null; at?: number }[] = []; const arrivals: number[] = [];
+  const motions: boolean[] = []; const commits: number[] = []; const waits: [string, string][] = [];
   let pan: any; let touch: any; let tree: any; let roles: any[] = [];
   const ref: any = { current: null };
-  const props: any = { ids: Array.from({ length: count }, (_, i) => `work-${i}`), index: initial, width: 390, height: 800, enabled: true,
-    onCommit: (index: number, at: number) => { commits.push(index); arrivals.push(at); props.index = index; }, onMotion: (value: boolean) => motions.push(value),
-    onPlaybackTarget: (index: number | null, at?: number) => targets.push({ index, at }),
-    renderPage: (id: string, position: number, current: boolean, warm: boolean, retain: boolean, context: any) => {
-      touch = context; roles.push({ id, position, current, warm, retain }); return id;
+  const ids = Array.from({ length: count }, (_, i) => `work-${i}`);
+  const props: any = { ids, index: initial, width: 390, height: 800, enabled: true, frames: { value: Object.fromEntries(ids.map(id => [id, true])) },
+    onCommit: (index: number) => { commits.push(index); props.index = index; }, onMotion: (value: boolean) => motions.push(value),
+    onWaitForFrame: (current: string, target: string) => waits.push([current, target]),
+    renderPage: (id: string, position: number, current: boolean, context: any) => {
+      touch = context; roles.push({ id, position, current }); return id;
     },
   };
   const slot = (create: () => any) => { const i = cursor++; return hooks[i] ?? (hooks[i] = create()); };
@@ -89,12 +90,13 @@ export function slidingPlayerHarness(initial = 0, count = 20) {
       if (rn.length) flushRN(); if (ui.length) flushUI();
     }
   }
+  function layers() { return tree.props.children.props.children; }
   render(); sync();
-  return { props, ref, motions, commits, targets, arrivals, animations, render, advance, flushUI, flushRN, sync,
+  return { props, ref, motions, commits, waits, animations, render, advance, flushUI, flushRN, sync,
     get touch() { return touch; }, get pan() { return pan.config; }, get roles() { return roles; },
-    get layers() { return tree.props.children.props.children; },
-    get keys() { return tree.props.children.props.children.map((page: any) => page.key); },
-    translation(id: string) { const page = tree.props.children.props.children.find((node: any) => node.key === id); return page.type(page.props).props.style[2].transform[0].translateY; },
+    get layers() { return layers(); },
+    get keys() { return layers().map((page: any) => page.key); },
+    translation(id: string) { const page = layers().find((node: any) => node.key === id); return page.type(page.props).props.style.at(-1).transform[0].translateY; },
     activate(distance = 20, velocity = 0) { pan.config.onActivate({ translationY: distance, velocityY: velocity }); },
     move(distance: number, velocity = 0) { pan.config.onUpdate({ translationY: distance, velocityY: velocity }); },
     up(distance: number, velocity: number, canceled = false) { pan.config.onDeactivate({ translationY: distance, velocityY: velocity, canceled }); pan.config.onFinalize(); },

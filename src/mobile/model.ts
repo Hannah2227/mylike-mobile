@@ -2,6 +2,13 @@ import type { LibraryFilter, LibraryWork } from '../library-format.ts';
 import { publicationBounds, type PublicationPeriod } from '../library-period.ts';
 
 export type Source = 'all' | 'likes' | 'favorites';
+export const homeChannels = [['favorites', '收藏'], ['likes', '喜欢'], ['all', '全部'], ['recommendation', '推荐']] as const;
+export type HomeChannel = (typeof homeChannels)[number][0];
+// Keep existing recommendation bookmarks separate from library queues.
+export const recommendationSessionKey = 'home:all';
+export function homeSessionKey(channel: HomeChannel) {
+  return channel === 'recommendation' ? recommendationSessionKey : `home:prepared:${channel}`;
+}
 export type Scope = { source: Source; search?: string; filter?: LibraryFilter; period?: PublicationPeriod; folderId?: string | null; author?: string };
 export type Work = LibraryWork & { liked: boolean; saved: boolean };
 export type Point = { kind: 'video' | 'gallery'; value: number };
@@ -80,14 +87,21 @@ export function restoreSession(value: string | null, pool: readonly string[], mo
   }
   return { ids: mode === 'shuffle' ? shuffled(pool) : [...new Set(pool)], index: 0, mode, point: null };
 }
+export function restoreRecommendation(value: string | null, pool: string[]): Session {
+  const session = restoreSession(value, pool, 'shuffle');
+  const included = new Set(session.ids);
+  const added = shuffled(pool.filter(id => !included.has(id)));
+  return added.length ? { ...session, ids: [...session.ids, ...added] } : session;
+}
 export function parsePreferences(value: string | null): Preferences {
   try { const p = JSON.parse(value ?? '{}'); return { auto: p.auto === true, clear: p.clear === true, rate: rates.includes(p.rate) ? p.rate : 1 }; }
   catch { return { ...defaultPreferences }; }
 }
 export function swipeStep(distance: number, velocity: number, extent: number): -1 | 0 | 1 {
   'worklet';
-  if (extent <= 0 || !Number.isFinite(distance) || !Number.isFinite(velocity)) return 0;
-  const flick = Math.abs(distance) > 24 && Math.abs(velocity) > 750 && Math.sign(distance) === Math.sign(velocity);
-  if (Math.abs(distance) < extent / 3 && !flick) return 0;
+  if (!(extent > 0) || !Number.isFinite(distance) || !Number.isFinite(velocity)) return 0;
+  const fast = Math.abs(velocity) >= 550;
+  if (fast && distance * velocity < 0) return 0;
+  if (Math.abs(distance) < extent * 0.22 && !(fast && Math.abs(distance) >= 18)) return 0;
   return distance < 0 ? 1 : -1;
 }

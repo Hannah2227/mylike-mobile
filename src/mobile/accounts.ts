@@ -8,7 +8,7 @@ let pending = Promise.resolve();
 async function database() { return opening ??= openDatabaseAsync('mylike-accounts.db').then(async db => { await db.execAsync(data.accountsSchema); return db; }).catch(error => { opening = undefined; throw error; }); }
 function write<T>(operation: () => Promise<T>) { const task = pending.then(operation); pending = task.then(() => undefined, () => undefined); return task; }
 export function loadAccounts() { return write(async () => {
-  const db = await database(); let name = 'MyLike';
+  const db = await database(); let name: string | undefined;
   if (!await db.getFirstAsync('SELECT 1 FROM accounts LIMIT 1')) {
     const stored = await createMobileStore().readState('nickname');
     try { const value = JSON.parse(stored ?? 'null'); if (typeof value === 'string' && value.trim()) name = value; } catch { /* Existing local ID remains optional. */ }

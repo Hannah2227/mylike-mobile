@@ -1,7 +1,8 @@
 import { deepEqual, equal, ok, rejects, throws } from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { parseMediaDetail, resolveMedia } from '../src/douyin.ts';
+import { MediaUnavailableError, parseMediaDetail, resolveMedia } from '../src/douyin.ts';
+import { clearMediaCache, loadPlaybackMedia } from '../src/mobile/media-cache.ts';
 
 const SAMPLE_ID = '7637322941528689935';
 const mediaUrl = 'https://media.example.test/play?signature=a%2Fb';
@@ -28,6 +29,29 @@ test('preserves the exact numeric ID and signed HTTPS address', () => {
   deepEqual(parseMediaDetail(detailBody, SAMPLE_ID), { id: SAMPLE_ID, title: '测试', candidates: [mediaUrl] });
   const otherId = String(BigInt(SAMPLE_ID) + 1n);
   throws(() => parseMediaDetail(detailBody.replace(SAMPLE_ID, otherId), SAMPLE_ID), /不同的作品 ID/);
+});
+
+test('picks a trusted static video cover and preserves its signed address', () => {
+  const coverUrl = 'https://p3.douyinpic.com/video-cover.webp?signature=a%2Fb';
+  const video = { play_addr: { url_list: [mediaUrl] }, cover: { url_list: ['https://other.test/cover.jpg'] }, origin_cover: { url_list: [coverUrl] } };
+  const body = (value: unknown) => JSON.stringify({ status_code: 0, aweme_detail: { aweme_id: SAMPLE_ID, video: value } });
+  equal(parseMediaDetail(body(video), SAMPLE_ID).coverUrl, coverUrl);
+  equal(parseMediaDetail(body({ ...video, origin_cover: null }), SAMPLE_ID).coverUrl, undefined);
+});
+
+test('invalid cover candidates cannot crowd out a signed origin cover', () => {
+  const url = 'https://p3.douyinpic.com/origin.webp?signature=a%2Fb';
+  const video = { play_addr: { url_list: [mediaUrl] }, cover: { url_list: Array.from({ length: 8 }, (_, i) => `https://other.test/${i}.jpg`) }, origin_cover: { url_list: [url] } };
+  const body = JSON.stringify({ status_code: 0, aweme_detail: { aweme_id: SAMPLE_ID, video } });
+  equal(parseMediaDetail(body, SAMPLE_ID).coverUrl, url);
+});
+
+test('gallery detail uses the first trusted still image when there is no video cover', () => {
+  const url = 'https://p3.douyinpic.com/gallery.webp?signature=a%2Fb';
+  const body = JSON.stringify({ status_code: 0, aweme_detail: { aweme_id: SAMPLE_ID, images: [
+    { url_list: ['https://other.test/cover.jpg'] }, { display_image: { url_list: [url] } },
+  ] } });
+  equal(parseMediaDetail(body, SAMPLE_ID).coverUrl, url);
 });
 
 test('reads the public author name for the playback caption', () => {
@@ -77,7 +101,30 @@ test('keeps gallery pages in order and separates pictures, H.264 clips and album
 
 test('an HTTP 200 with no work data is not a successful lookup', async (context) => {
   context.mock.method(globalThis, 'fetch', async () => new Response('{"status_code":0}'));
-  await rejects(resolveMedia(SAMPLE_ID), /没有作品数据/);
+  await rejects(resolveMedia(SAMPLE_ID), error => error instanceof Error && !(error instanceof MediaUnavailableError) && error.message.includes('没有作品数据'));
+});
+
+test('only work-specific detail failures are eligible for a playback skip', () => {
+  const otherId = String(BigInt(SAMPLE_ID) + 1n);
+  throws(() => parseMediaDetail('{"status_code":2053}', SAMPLE_ID), MediaUnavailableError);
+  throws(() => parseMediaDetail(`{"status_code":0,"aweme_detail":null,"filter_detail":{"aweme_id":${SAMPLE_ID},"filter_reason":"status_self_see"}}`, SAMPLE_ID), MediaUnavailableError);
+  throws(() => parseMediaDetail(`{"status_code":0,"aweme_detail":{"aweme_id":${SAMPLE_ID}}}`, SAMPLE_ID), MediaUnavailableError);
+  for (const payload of [{ status_code: 2154 }, { status_code: 0, aweme_detail: null, filter_detail: { aweme_id: otherId, filter_reason: 'status_self_see' } }]) {
+    throws(() => parseMediaDetail(JSON.stringify(payload), SAMPLE_ID), error => error instanceof Error && !(error instanceof MediaUnavailableError));
+  }
+});
+
+test('the playback lookup confirms an empty detail before skipping and accepts a successful retry', async (context) => {
+  clearMediaCache();
+  const emptyDetail = '{"status_code":0,"aweme_detail":null}';
+  const bodies = [emptyDetail, emptyDetail, emptyDetail, detailBody];
+  const fetch = context.mock.method(globalThis, 'fetch', async () => new Response(bodies.shift()));
+  try {
+    await rejects(loadPlaybackMedia(SAMPLE_ID, new AbortController().signal), MediaUnavailableError);
+    equal(fetch.mock.callCount(), 2);
+    equal((await loadPlaybackMedia(SAMPLE_ID, new AbortController().signal)).id, SAMPLE_ID);
+    equal(fetch.mock.callCount(), 4);
+  } finally { clearMediaCache(); }
 });
 
 

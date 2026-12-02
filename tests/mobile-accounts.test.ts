@@ -30,12 +30,28 @@ test('local accounts preserve the original database, custom IDs and the selected
 test('invalid and duplicate IDs cannot overwrite another account or choose a database path', async () => {
   const { sqlite, query } = memory(); sqlite.exec(accountsSchema);
   try {
-    await readAccounts(query); await addAccount(query, 'Travel', 'travel-account');
+    equal((await readAccounts(query)).active.label, '用户1');
+    await addAccount(query, 'Travel', 'travel-account');
     await rejects(addAccount(query, 'travel', 'duplicate-account'), /已被/);
     await rejects(renameAccount(query, 'default', 'TRAVEL'), /已被/);
     await rejects(addAccount(query, '危险路径', '../outside'), /标识/);
     await rejects(addAccount(query, '   ', 'empty-account'), /字符/);
     const value = await readAccounts(query); equal(value.accounts.length, 2); equal(value.active.id, 'default');
+  } finally { sqlite.close(); }
+});
+
+test('the old default name migrates once, without overwriting the active account or later renames', async () => {
+  const { sqlite, query } = memory(); sqlite.exec(accountsSchema);
+  try {
+    sqlite.exec("INSERT INTO accounts VALUES('default','MyLike','mylike-mobile.db')");
+    const other = await addAccount(query, '自定义名称', 'second-account');
+    await selectAccount(query, other.id);
+    const migrated = await readAccounts(query);
+    equal(migrated.accounts[0].label, '用户1');
+    deepEqual({ ...migrated.active }, other);
+
+    await renameAccount(query, 'default', 'MyLike');
+    equal((await readAccounts(query)).accounts[0].label, 'MyLike');
   } finally { sqlite.close(); }
 });
 

@@ -1,135 +1,132 @@
-type PlaybackTarget = { muted: boolean; pause: () => void };
-type PreparedPlayback = { start: (at?: number) => boolean; arrive: (at?: number) => void; cancel: () => void };
-// Each feed owns one audio lease. A late cleanup from the outgoing slot may
-// stop that slot, but must never silence the newly promoted player.
-export function createPlaybackHandoff() {
-  let owner: PlaybackTarget | null = null;
-  const prepared = new Map<string, PreparedPlayback>();
-  let pending: { id: string; control: PreparedPlayback } | null = null;
-  function cancelPending() { const previous = pending; pending = null; previous?.control.cancel(); }
-  return {
-    activate(target: PlaybackTarget) {
-      if (owner === target) return;
-      if (owner && owner !== target) { owner.muted = true; owner.pause(); }
-      owner = target; target.muted = false;
-    },
-    deactivate(target: PlaybackTarget) {
-      target.muted = true; target.pause(); if (owner === target) owner = null;
-    },
-    owns(target: PlaybackTarget) { return owner === target; },
-    register(id: string, control: PreparedPlayback) {
-      const previous = prepared.get(id); if (previous && pending?.control === previous) cancelPending();
-      prepared.set(id, control);
-      return () => { if (pending?.control === control) cancelPending(); if (prepared.get(id) === control) prepared.delete(id); };
-    },
-    prepare(id: string | null, at?: number) {
-      if (id !== null && pending?.id === id) return;
-      cancelPending(); if (id === null) return;
-      const control = prepared.get(id); if (control?.start(at)) pending = { id, control };
-    },
-    arrive(id: string, at?: number) {
-      if (pending && pending.id !== id) cancelPending();
-      const control = prepared.get(id); pending = null; control?.arrive(at);
-    },
-    cancelPending,
-  };
-}
-export type PlaybackHandoff = ReturnType<typeof createPlaybackHandoff>;
+type Player = {
+  status: string;
+  muted: boolean;
+  loop: boolean;
+  playbackRate: number;
+  currentTime: number;
+  duration: number;
+  play(): void;
+  pause(): void;
+};
 
-type PlayableTarget = PlaybackTarget & { play: () => void; playbackRate: number; playing?: boolean };
-export function createPlaybackIntent(target: PlayableTarget, handoff: PlaybackHandoff) {
-  let generation = 0; let wanted = false; let prime: number | null = null; let recoveries = 0;
-  let lead: { ticket: number; arrived: boolean } | null = null;
-  function play(rate: number) {
-    generation++; wanted = true; prime = null; lead = null; recoveries = 0;
-    handoff.activate(target); target.playbackRate = rate; target.play();
-  }
-  function stop() { generation++; wanted = false; prime = null; lead = null; handoff.deactivate(target); }
-  function continueLead(rate: number) {
-    if (target.playbackRate !== rate) target.playbackRate = rate;
-    if (target.playing === false) target.play();
-  }
-  return {
-    // Always issue play for a new playback intent, even with a stale native
-    // playing snapshot. Warm metadata/status updates must leave priming alone.
-    play,
-    stop,
-    sync(wantsPlayback: boolean, rate: number, keepWarm: boolean): 'play' | 'stop' | 'warm' {
-      if (wantsPlayback) {
-        if (lead?.arrived && lead.ticket === generation && handoff.owns(target)) {
-          lead = null; wanted = true; continueLead(rate); return 'play';
-        }
-        play(rate); return 'play';
-      }
-      // Audio can transfer immediately on arrival, before React installs the
-      // current role. A warm metadata render must not stop that transfer.
-      if (keepWarm && lead?.arrived && lead.ticket === generation && handoff.owns(target)) return 'warm';
-      if (keepWarm && !wanted && !handoff.owns(target)) return 'warm';
-      stop(); return 'stop';
-    },
-    beginPrime() {
-      if (wanted || lead || handoff.owns(target)) return null;
-      const ticket = ++generation; prime = ticket; target.muted = true; target.playbackRate = 1; target.play(); return ticket;
-    },
-    holdPrime(ticket: number) {
-      if (ticket !== generation || prime !== ticket || wanted || handoff.owns(target)) return false;
-      target.pause(); return true;
-    },
-    finishPrime(ticket: number) {
-      if (ticket !== generation || prime !== ticket || wanted || handoff.owns(target)) return false;
-      prime = null; target.pause(); return true;
-    },
-    prestart(rate: number) {
-      if (wanted || handoff.owns(target)) return null;
-      const ticket = ++generation; prime = null; lead = { ticket, arrived: false }; recoveries = 0;
-      target.muted = true; target.playbackRate = rate; target.play(); return ticket;
-    },
-    arrive(ticket: number, rate: number) {
-      if (!lead || lead.ticket !== ticket || ticket !== generation) return false;
-      lead.arrived = true; wanted = true; handoff.activate(target); continueLead(rate); return true;
-    },
-    cancelPrestart(ticket: number) {
-      if (!lead || lead.ticket !== ticket || ticket !== generation || lead.arrived || handoff.owns(target)) return false;
-      stop(); return true;
-    },
-    generation() { return generation; },
-    recover(ticket: number) {
-      if (ticket !== generation || !wanted || !handoff.owns(target) || recoveries >= 2) return false;
-      recoveries++; target.play(); return true;
-    },
-  };
-}
+type Selection = { id: string; playing: boolean; rate: number; loop: boolean };
+type Entry = {
+  player: Player;
+  position: { current: number };
+  checkpoint(seconds: number, duration: number): void;
+  started: boolean;
+  ended: boolean;
+};
 
-export function createFramePrewarm(intent: ReturnType<typeof createPlaybackIntent>, target: { currentTime: number }) {
-  let ticket: number | null = null; let attempts = 0; let held = false;
-  function rewind() { if (Number.isFinite(target.currentTime) && target.currentTime > 0.12) target.currentTime = 0; }
+// Native players are prepared by their slots. Only the feed's committed
+// selection can start one, and every native event is scoped to that instance.
+export function createFeedPlayback() {
+  const players = new Map<string, Entry>();
+  let selection: Selection | null = null;
+  let owner: Entry | undefined;
+  let finished: Entry | undefined;
+
+  function stop() {
+    const previous = owner;
+    if (!previous) return;
+    owner = undefined;
+    const { player, position, checkpoint } = previous;
+    player.pause();
+    player.muted = true;
+    if (Number.isFinite(player.currentTime)) position.current = player.currentTime;
+    checkpoint(position.current, player.duration);
+  }
+
+  function reconcile() {
+    const target = selection?.playing ? players.get(selection.id) : undefined;
+    if (target !== owner) stop();
+    if (!target || !selection || target === finished) return;
+
+    const { player, position } = target;
+    if (owner === target) {
+      if (player.loop !== selection.loop) player.loop = selection.loop;
+      if (player.playbackRate !== selection.rate) player.playbackRate = selection.rate;
+      return;
+    }
+    if (player.status !== 'readyToPlay') return;
+    // A cold source may become ready just before its duration is available.
+    if (!target.started && position.current > 0 && !(player.duration > 0)) return;
+    if (target.ended) {
+      position.current = 0;
+      player.currentTime = 0;
+      target.ended = false;
+    } else if (!target.started && position.current > 0) {
+      const resume = resumeSeekTarget(position.current, player.currentTime, player.duration);
+      if (resume !== null) player.currentTime = resume;
+    }
+
+    owner = target;
+    target.started = true;
+    if (player.loop !== selection.loop) player.loop = selection.loop;
+    player.muted = false;
+    player.play();
+    // Changing the rate can itself start AVPlayer. Do it only for the owner.
+    if (player.playbackRate !== selection.rate) player.playbackRate = selection.rate;
+  }
+
   return {
-    ticket() { return ticket; },
-    begin() {
-      if (ticket !== null || attempts >= 2) return null;
-      ticket = intent.beginPrime(); held = false; if (ticket !== null) attempts++; return ticket;
+    select(value: Selection | null) {
+      if (selection?.id !== value?.id || selection?.playing !== value?.playing) finished = undefined;
+      selection = value;
+      reconcile();
     },
-    hold() {
-      if (ticket === null || held || !intent.holdPrime(ticket)) return false;
-      held = true; rewind(); return true;
+    register(id: string, player: Player, position: Entry['position'], checkpoint: Entry['checkpoint']) {
+      const old = players.get(id);
+      if (old && old === owner) stop();
+      if (old && old === finished) finished = undefined;
+      const entry: Entry = { player, position, checkpoint, started: false, ended: false };
+      players.set(id, entry);
+      reconcile();
+      return () => {
+        if (players.get(id) !== entry) return;
+        if (owner === entry) stop();
+        if (finished === entry) finished = undefined;
+        players.delete(id);
+      };
     },
-    finish(expected: number | null) {
-      if (expected === null || ticket !== expected) return false;
-      ticket = null;
-      if (!intent.finishPrime(expected)) return false;
-      // A delayed JS callback can allow a muted player to advance. Rewind it
-      // while still offscreen so promotion never needs to flush that decoder.
-      rewind();
+    ready(id: string, player: Player) {
+      if (!owner && selection?.id === id && players.get(id)?.player === player) reconcile();
+    },
+    owns(player: Player) { return owner?.player === player; },
+    seek(id: string, seconds: number) {
+      const entry = players.get(id);
+      if (!entry || selection?.id !== id || !Number.isFinite(seconds)) return;
+      const { player, position, checkpoint } = entry;
+      const limit = Number.isFinite(player.duration) && player.duration > 0 ? player.duration : seconds;
+      const target = Math.max(0, Math.min(limit, seconds));
+      player.currentTime = target;
+      position.current = target;
+      entry.ended = false;
+      if (finished === entry) finished = undefined;
+      checkpoint(target, player.duration);
+    },
+    end(player: Player) {
+      if (!owner || owner.player !== player || selection?.loop) return false;
+      owner.ended = true;
+      finished = owner;
+      stop();
       return true;
     },
-    cancel() { ticket = null; },
   };
 }
 
-// Preserve a primed first frame instead of flushing it with an unnecessary seek.
+export type FeedPlayback = ReturnType<typeof createFeedPlayback>;
+
+// Avoid a redundant seek when a prepared item is already near its bookmark.
 export function resumeSeekTarget(saved: number, current: number, duration: number): number | null {
   const wanted = Number.isFinite(saved) ? Math.max(0, saved) : 0;
   const target = Number.isFinite(duration) && duration > 0 ? Math.min(wanted, Math.max(0, duration - 0.05)) : wanted;
   if (Number.isFinite(duration) && duration > 0 && current >= duration - 0.005) return target;
   return Number.isFinite(current) && Math.abs(current - target) <= 0.12 ? null : target;
+}
+
+export function hasPreloadHeadroom(seconds: number, bufferedPosition: number, duration: number, rate: number) {
+  if (!(seconds > 0)) return false;
+  const remaining = duration > seconds ? duration - seconds : Infinity;
+  return Number.isFinite(bufferedPosition) && bufferedPosition - seconds >= Math.min(rate, remaining) - 0.05;
 }

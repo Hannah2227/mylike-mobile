@@ -7,55 +7,78 @@ import { createPageSync } from './page-sync';
 import { windowDrag, windowDuration, windowPages, windowStep } from './window-paging';
 import type { PageTouch, PagerHandle } from './player-types';
 
-type Touch = { active: boolean; pending: boolean; ended: boolean; cancelled: boolean; translation: number; velocity: number; releasedAt: number };
-const emptyTouch: Touch = { active: false, pending: false, ended: false, cancelled: false, translation: 0, velocity: 0, releasedAt: 0 };
+type Touch = { active: boolean; pending: boolean; ended: boolean; cancelled: boolean; translation: number; velocity: number };
+const emptyTouch: Touch = { active: false, pending: false, ended: false, cancelled: false, translation: 0, velocity: 0 };
 function Page({ position, active, height, offset, children }: { position: number; active: boolean; height: number; offset: SharedValue<number>; children: ReactNode }) {
   // Absolute coordinates avoid a recenter/reset step when the window advances.
   // Subtraction happens before the small transform reaches the native view.
   const style = useAnimatedStyle(() => ({ transform: [{ translateY: position * height - offset.value }] }));
-  return <Animated.View accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'} style={[StyleSheet.absoluteFill, { overflow: 'hidden' }, style]}>{children}</Animated.View>;
+  return <Animated.View pointerEvents={active ? 'box-none' : 'none'} accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'} style={[StyleSheet.absoluteFill, { overflow: 'hidden' }, style]}>{children}</Animated.View>;
 }
 
 export const SlidingWorkPager = forwardRef<PagerHandle, {
   ids: string[]; index: number; width: number; height: number; enabled: boolean;
-  onCommit: (index: number, arrivedAt?: number) => void; onMotion: (moving: boolean) => void;
-  onPlaybackTarget?: (index: number | null, requestedAt?: number) => void;
-  renderPage: (id: string, position: number, current: boolean, warm: boolean, retain: boolean, touch: PageTouch) => ReactNode;
-}>(function SlidingWorkPager({ ids, index, width, height, enabled, onCommit, onMotion, onPlaybackTarget, renderPage }, ref) {
+  frames: SharedValue<Record<string, boolean>>;
+  onCommit: (index: number) => void; onMotion: (moving: boolean) => void;
+  onWaitForFrame: (current: string, target: string, direction: -1 | 1) => void;
+  renderPage: (id: string, position: number, current: boolean, touch: PageTouch) => ReactNode;
+}>(function SlidingWorkPager({ ids, index, width, height, enabled, frames, onCommit, onMotion, onWaitForFrame, renderPage }, ref) {
   const count = ids.length;
+  const current = ids[index]; const before = ids[index - 1]; const after = ids[index + 1];
   const offset = useSharedValue(index * height); const center = useSharedValue(index); const target = useSharedValue(index);
   // 0 idle, 1 dragging, 2 settling, 3 waiting for React to install the new window.
   const phase = useSharedValue(0); const owner = useSharedValue(-1); const generation = useSharedValue(0); const epoch = useSharedValue(0);
   const finger = useSharedValue<Touch>(emptyTouch); const allowed = useDerivedValue(() => enabled && owner.value < 0);
   const [completion, setCompletion] = useState(-1);
-  const mounted = useRef(true); const revision = useRef(0); const extent = useRef({ width, height });
+  const mounted = useRef(true); const revision = useRef(0); const extent = useRef({ width, height, ids });
   const pageSync = useRef(createPageSync(index)).current;
-  const latest = useRef({ enabled, onCommit, onMotion, onPlaybackTarget }); latest.current = { enabled, onCommit, onMotion, onPlaybackTarget };
-  const begin = useCallback((token: number, source: number, next?: number | null, requestedAt?: number) => {
+  const latest = useRef({ enabled, onCommit, onMotion, onWaitForFrame }); latest.current = { enabled, onCommit, onMotion, onWaitForFrame };
+  const begin = useCallback((token: number, source: number) => {
     if (!mounted.current || !latest.current.enabled || source !== revision.current || token !== generation.value) return;
     latest.current.onMotion(true);
-    if (next !== undefined) latest.current.onPlaybackTarget?.(next, requestedAt);
   }, [generation]);
   const idle = useCallback((token: number, source: number) => {
     if (mounted.current && source === revision.current && token === generation.value && phase.value === 0) latest.current.onMotion(owner.value >= 0);
   }, [generation, phase, owner]);
-  const finish = useCallback((next: number, token: number, source: number, arrivedAt: number) => {
+  const finish = useCallback((next: number, token: number, source: number, changingPage: boolean) => {
     if (!mounted.current || !latest.current.enabled || source !== revision.current || token !== generation.value || target.value !== next) return;
     // No queue/window/role update until the last animation frame has completed.
-    pageSync.request(next); latest.current.onCommit(next, arrivedAt); setCompletion(token);
+    if (changingPage) { pageSync.request(next); latest.current.onCommit(next); }
+    setCompletion(token);
   }, [generation, target, pageSync]);
+  const waitForFrame = useCallback((workId: string, direction: -1 | 1, token: number, source: number) => {
+    if (!mounted.current || !latest.current.enabled || source !== revision.current || token !== generation.value) return;
+    latest.current.onWaitForFrame(current, workId, direction);
+  }, [current, generation]);
+  const drag = useCallback((translation: number) => {
+    'worklet';
+    const destination = translation < 0 ? after : before;
+    return destination && !frames.value[destination] ? center.value * height : windowDrag(center.value, translation, height, count);
+  }, [after, before, frames, center, height, count]);
   const startDrag = useCallback((translation: number) => {
     'worklet'; const token = ++generation.value; phase.value = 1;
-    offset.value = windowDrag(center.value, translation, height, count); scheduleOnRN(begin, token, epoch.value);
-  }, [generation, phase, offset, center, height, count, begin, epoch]);
-  const settle = useCallback((step: -1 | 0 | 1, requestedAt = Date.now()) => {
-    'worklet'; const next = Math.max(0, Math.min(count - 1, center.value + step)); const token = ++generation.value; const source = epoch.value;
-    target.value = next; phase.value = 2; scheduleOnRN(begin, token, source, next !== center.value ? next : null, requestedAt);
-    offset.value = withTiming(next * height, { duration: windowDuration(next * height - offset.value, height), easing: Easing.out(Easing.quad) }, done => {
+    offset.value = drag(translation); scheduleOnRN(begin, token, epoch.value);
+  }, [generation, phase, offset, drag, begin, epoch]);
+  const settle = useCallback((step: -1 | 0 | 1) => {
+    'worklet'; const anchor = center.value; const token = ++generation.value; const source = epoch.value;
+    const requested = step > 0 ? after : step < 0 ? before : undefined;
+    const changingPage = Boolean(requested && frames.value[requested]);
+    const next = changingPage ? anchor + step : anchor;
+    if (requested && step && !changingPage) scheduleOnRN(waitForFrame, requested, step, token, source);
+    const destination = next * height;
+    const duration = windowDuration(destination - offset.value, height, changingPage);
+    target.value = next; phase.value = 2; scheduleOnRN(begin, token, source);
+    offset.value = withTiming(destination, { duration, easing: Easing.out(Easing.quad) }, done => {
       if (!done || token !== generation.value || source !== epoch.value) return;
-      phase.value = 3; scheduleOnRN(finish, next, token, source, Date.now());
+      if (changingPage && requested && !frames.value[requested]) {
+        target.value = anchor; offset.value = anchor * height;
+        phase.value = 3; if (step) scheduleOnRN(waitForFrame, requested, step, token, source);
+        scheduleOnRN(finish, anchor, token, source, false);
+        return;
+      }
+      phase.value = 3; scheduleOnRN(finish, next, token, source, changingPage);
     });
-  }, [count, center, generation, epoch, target, phase, begin, offset, height, finish]);
+  }, [before, after, frames, center, generation, epoch, target, phase, begin, offset, height, finish, waitForFrame]);
   const acknowledge = useCallback((at: number, token: number) => {
     'worklet'; if (token !== generation.value || phase.value !== 3 || target.value !== at) return;
     center.value = at; phase.value = 0;
@@ -66,7 +89,7 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
       if (touch.active) { startDrag(touch.translation); return; }
       // A gesture already released during the previous settle starts a fresh
       // transition from the centered page, without a late displacement jump.
-      if (touch.ended && step) { settle(step, touch.releasedAt); return; }
+      if (touch.ended && step) { settle(step); return; }
     }
     finger.value = emptyTouch; scheduleOnRN(idle, token, epoch.value);
   }, [generation, phase, target, center, finger, height, startDrag, settle, idle, epoch]);
@@ -76,19 +99,19 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
     scheduleOnRN(idle, generation.value, source);
   }, [generation, offset, epoch, center, target, phase, finger, idle]);
   useLayoutEffect(() => {
-    const external = pageSync.reconcile(index); const resized = extent.current.width !== width || extent.current.height !== height;
-    extent.current = { width, height };
-    if (external || resized) {
+    const external = pageSync.reconcile(index);
+    const layoutChanged = extent.current.width !== width || extent.current.height !== height || extent.current.ids !== ids;
+    extent.current = { width, height, ids };
+    if (external || layoutChanged) {
       pageSync.reset(index); setCompletion(-1); const source = ++revision.current;
-      latest.current.onPlaybackTarget?.(null); scheduleOnUI(reset, index, height, source);
+      scheduleOnUI(reset, index, height, source);
     } else if (completion >= 0) scheduleOnUI(acknowledge, index, completion);
   });
   useLayoutEffect(() => {
-    if (!enabled) { const source = ++revision.current; latest.current.onPlaybackTarget?.(null); scheduleOnUI(reset, index, height, source); }
+    if (!enabled) { const source = ++revision.current; scheduleOnUI(reset, index, height, source); }
   }, [enabled, reset, index, height]);
   useEffect(() => { mounted.current = true; return () => {
     mounted.current = false; revision.current++;
-    latest.current.onPlaybackTarget?.(null);
     scheduleOnUI(() => { 'worklet'; generation.value++; cancelAnimation(offset); phase.value = 0; finger.value = emptyTouch; });
     latest.current.onMotion(false);
   }; }, [generation, offset, phase, finger]);
@@ -100,21 +123,21 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
     },
     isMoving() { return phase.value !== 0 || owner.value >= 0; },
   }), [enabled, ids, center, phase, owner, settle]);
-  const vertical = usePanGesture({ enabled: allowed, activeOffsetY: [-12, 12], failOffsetX: [-14, 14], maxPointers: 1,
+  const vertical = usePanGesture({ enabled: allowed, activeOffsetY: [-8, 8], failOffsetX: [-18, 18], maxPointers: 1,
     onActivate: event => {
       'worklet'; if (owner.value >= 0) return;
       const pending = phase.value === 2 || phase.value === 3;
-      finger.value = { active: true, pending, ended: false, cancelled: false, translation: event.translationY, velocity: event.velocityY, releasedAt: 0 };
+      finger.value = { active: true, pending, ended: false, cancelled: false, translation: event.translationY, velocity: event.velocityY };
       if (!pending) startDrag(event.translationY);
     },
     onUpdate: event => {
       'worklet'; const touch = finger.value; if (!touch.active || owner.value >= 0) return;
       finger.value = { ...touch, translation: event.translationY, velocity: event.velocityY };
-      if (!touch.pending && phase.value === 1) offset.value = windowDrag(center.value, event.translationY, height, count);
+      if (!touch.pending && phase.value === 1) offset.value = drag(event.translationY);
     },
     onDeactivate: event => {
       'worklet'; const touch = finger.value; if (!touch.active) return;
-      finger.value = { ...touch, active: false, ended: true, cancelled: event.canceled, translation: event.translationY, velocity: event.velocityY, releasedAt: Date.now() };
+      finger.value = { ...touch, active: false, ended: true, cancelled: event.canceled, translation: event.translationY, velocity: event.velocityY };
       if (!touch.pending) settle(windowStep(event.translationY, event.velocityY, height, event.canceled));
     },
     onFinalize: () => {
@@ -126,7 +149,7 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
   const touch = useMemo<PageTouch>(() => ({ native: vertical, phase, owner }), [vertical, phase, owner]);
   return <GestureDetector gesture={vertical}><View style={{ width, height, overflow: 'hidden', backgroundColor: '#000' }}>
     {windowPages(index, count).map(position => <Page key={ids[position]} position={position} active={position === index} height={height} offset={offset}>
-      {renderPage(ids[position], position, position === index, position !== index, true, touch)}
+      {renderPage(ids[position], position, position === index, touch)}
     </Page>)}
   </View></GestureDetector>;
 });

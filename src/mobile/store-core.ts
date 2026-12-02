@@ -1,4 +1,4 @@
-import type { LibraryImport } from '../library-format.ts';
+import { allowedCover, type LibraryImport } from '../library-format.ts';
 import { effectiveLike, effectiveSave, folderSelect, mobileSchema, parseSession, queueQuery, workFrom, workSelect, whereScope, type Point, type Scope, type Session, type Work } from './model.ts';
 import * as local from './local-data.ts';
 import type { QueryDb, Continuation, SaveUndo } from './local-data.ts';
@@ -11,6 +11,12 @@ export type StoreDependencies = { open: () => Promise<SQLiteDatabase>; mergeLibr
 export function createStore({ open, mergeLibrary, countDuplicates }: StoreDependencies) {
   let ready: ReturnType<typeof open> | undefined;
   let pendingWrites = Promise.resolve();
+  let coverRevision = 0;
+  const coverListeners = new Set<() => void>();
+  function subscribeCovers(listener: () => void) {
+    coverListeners.add(listener);
+    return () => { coverListeners.delete(listener); };
+  }
   function write<T>(operation: () => Promise<T>): Promise<T> {
     const next = pendingWrites.then(operation);
     pendingWrites = next.then(() => undefined, () => undefined);
@@ -36,6 +42,17 @@ export function createStore({ open, mergeLibrary, countDuplicates }: StoreDepend
     return (await db.getAllAsync<{ id: string }>(query.sql, query.values)).map(row => row.id);
   }
   async function work(id: string) { await pendingWrites; const row = await (await database()).getFirstAsync<Work>(`${workSelect} WHERE w.id=?`, id); return row ? normalize(row) : null; }
+  async function updateCover(id: string, url: string) {
+    const cover = allowedCover(url);
+    if (!cover) return;
+    await write(async () => {
+      const result = await (await database()).runAsync('UPDATE library_works SET cover_url=? WHERE id=? AND cover_url IS NOT ?', cover, id, cover);
+      if (result.changes > 0) {
+        coverRevision++;
+        for (const listener of coverListeners) listener();
+      }
+    });
+  }
   function mark(id: string, key: 'liked' | 'saved', value: boolean) { return transaction(async db => {
     if (key === 'saved') return local.setSaved(db, id, value);
     await db.runAsync('INSERT INTO mobile_marks(work_id,liked) SELECT ?,? WHERE EXISTS(SELECT 1 FROM library_works WHERE id=?) ON CONFLICT(work_id) DO UPDATE SET liked=excluded.liked', [id, value ? 1 : 0, id]); return null;
@@ -107,7 +124,7 @@ export function createStore({ open, mergeLibrary, countDuplicates }: StoreDepend
   }
 
   async function duplicateCount(library: LibraryImport) { await pendingWrites; return countDuplicates(library, await database()); }
-  return { database, importCollection, duplicateCount, page, queueIds, work, mark, undoSaved, folders, groups, createFolder, editFolder, assignGroups, resetLocal, searches, addSearch, removeSearch, visit, updateWatchPoint, continuation, history, historyIds, removeHistory, databaseBytes, accountOverview, clearLibrary, counts, readState, writeState, readBookmark, writeBookmarkQueue, writeBookmarkPoint, dates };
+  return { database, importCollection, duplicateCount, page, queueIds, work, updateCover, subscribeCovers, coverRevision: () => coverRevision, mark, undoSaved, folders, groups, createFolder, editFolder, assignGroups, resetLocal, searches, addSearch, removeSearch, visit, updateWatchPoint, continuation, history, historyIds, removeHistory, databaseBytes, accountOverview, clearLibrary, counts, readState, writeState, readBookmark, writeBookmarkQueue, writeBookmarkPoint, dates };
 }
 export type MobileStore = ReturnType<typeof createStore>;
 export type HistoryWork = Work & { watchedAt: number; pointKind: string | null; pointValue: number | null };

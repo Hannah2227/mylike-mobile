@@ -12,9 +12,9 @@ import { ui } from './ui';
 import { meColors as c } from './me-theme';
 
 const sources: Source[] = ['all', 'likes', 'favorites']; const labels = ['全部', '喜欢', '收藏']; const TAB_HEIGHT = 50;
-function Category({ index, selected, position, onPress }: { index: number; selected: boolean; position: SharedValue<number>; onPress: () => void }) {
+function Category({ index, count, selected, position, onPress }: { index: number; count: number; selected: boolean; position: SharedValue<number>; onPress: () => void }) {
   const style = useAnimatedStyle(() => ({ color: interpolateColor(Math.max(0, 1 - Math.abs(position.value - index)), [0, 1], [c.muted, c.text]) }));
-  return <Pressable style={styles.category} accessibilityRole="tab" accessibilityState={{ selected }} onPress={onPress}><Animated.Text style={[styles.label, style]}>{labels[index]}</Animated.Text></Pressable>;
+  return <Pressable style={styles.category} accessibilityRole="tab" accessibilityState={{ selected }} onPress={onPress}><Animated.Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={[styles.label, style]}>{`${labels[index]}(${count.toLocaleString()})`}</Animated.Text></Pressable>;
 }
 export function MeScreen({ visible, onOpen, onImport, onSearch, onMore }: { visible: boolean; onOpen: OpenQueue; onImport: () => void; onSearch: () => void; onMore: () => void }) {
   const { store, revision } = useMobile(); const [selected, setSelected] = useState(0); const [prepared, setPrepared] = useState(false); const [horizontalLocked, setHorizontalLocked] = useState(false);
@@ -27,16 +27,30 @@ export function MeScreen({ visible, onOpen, onImport, onSearch, onMore }: { visi
   const offsets = useSharedValue([0, 0, 0]); const collapses = useSharedValue([0, 0, 0]); const leader = useSharedValue(0); const headerY = useSharedValue(0); const position = useSharedValue(0);
   const limits = useSharedValue([0, 0, 0]); const driving = useSharedValue(false); const drive = useSharedValue(0); const origin = useSharedValue(0);
   const previous = useRef({ width: 0, profile: 0 }); const target = useRef<number | null>(null);
+  const playbackScroll = useRef<{ page: number; offset: number; collapse: number } | null>(null);
   useEffect(() => { if (!visible) return; let alive = true; void store.counts().then(value => { if (alive) { setTotals(value); setError(''); } }).catch(() => { if (alive) setError('统计读取失败，点按重试'); }); return () => { alive = false; }; }, [store, revision, visible, retry]);
   const cancelDrive = useCallback(() => { driving.value = false; cancelAnimation(drive); }, [driving, drive]);
-  useEffect(() => {
+  const open = useCallback<OpenQueue>((session, scope, title) => {
+    const page = sources.indexOf(scope.source);
+    cancelDrive();
+    playbackScroll.current = { page, offset: offsets.value[page], collapse: collapses.value[page] };
+    onOpen(session, scope, title);
+  }, [onOpen, offsets, collapses, cancelDrive]);
+  useLayoutEffect(() => {
     if (!interactive) {
       cancelDrive(); setHorizontalLocked(false); setPrepared(false); target.current = null;
       horizontal.current?.scrollTo({ x: leader.value * size.width, animated: false }); position.value = leader.value;
       lists.forEach((ref, index) => ref.current?.scrollToOffset({ offset: offsets.value[index], animated: false }));
+    } else if (playbackScroll.current) {
+      const { page, offset, collapse } = playbackScroll.current;
+      const nextOffsets = [...offsets.value]; nextOffsets[page] = offset; offsets.value = nextOffsets;
+      const nextCollapses = [...collapses.value]; nextCollapses[page] = collapse; collapses.value = nextCollapses;
+      if (page === leader.value) headerY.value = collapse;
+      lists[page].current?.scrollToOffset({ offset, animated: false });
+      playbackScroll.current = null;
     }
     return cancelDrive;
-  }, [interactive, cancelDrive, size.width, leader, offsets, horizontal, position]);
+  }, [interactive, cancelDrive, size.width, leader, offsets, collapses, headerY, horizontal, position]);
   useLayoutEffect(() => {
     if (!size.width || !profile) return;
     cancelDrive();
@@ -84,12 +98,12 @@ export function MeScreen({ visible, onOpen, onImport, onSearch, onMore }: { visi
     <View style={styles.viewport} onLayout={event => { const { width, height } = event.nativeEvent.layout; if (width > 0 && height > 0) setSize(before => before.width === width && before.height === height ? before : { width, height }); }}>
       {profile > 0 && size.width > 0 && <Animated.ScrollView ref={horizontal} horizontal pagingEnabled directionalLockEnabled bounces={false} showsHorizontalScrollIndicator={false} scrollEnabled={interactive && !horizontalLocked} scrollEventThrottle={16} onScroll={horizontalScroll}
         onScrollBeginDrag={() => { target.current = null; align(); setPrepared(true); }} onScrollEndDrag={event => { const x = event.nativeEvent.contentOffset.x; if (Math.abs(x / size.width - Math.round(x / size.width)) < 0.002) commit(x, false); }} onMomentumScrollEnd={event => commit(event.nativeEvent.contentOffset.x, true)}>
-        {sources.map((source, index) => <View key={source} style={{ width: size.width, height: size.height }}><LibraryScreen collection={source} visible={visible && (selected === index || prepared)} onOpen={onOpen} onImport={onImport}
+        {sources.map((source, index) => <View key={source} style={{ width: size.width, height: size.height }}><LibraryScreen collection={source} visible={visible && (selected === index || prepared)} onOpen={open} onImport={onImport}
           pager={{ page: index, enabled: interactive && selected === index, list: lists[index], offsets, collapses, leader, headerY, header: profile + TAB_HEIGHT, viewport: size.height, onDrag: cancelDrive, onMetrics: height => { const next = [...limits.value]; next[index] = Math.max(0, height - size.height); limits.value = next; }, onHorizontalLock: locked => { setHorizontalLocked(locked); if (!locked) select(index); } }} /></View>)}
       </Animated.ScrollView>}
       <GestureDetector gesture={headerPan}><Animated.View style={[styles.header, headerStyle]}>
-        <View onLayout={event => { const height = event.nativeEvent.layout.height; if (height > 0) setProfile(height); }}><MyProfile totals={totals} onSource={source => select(sources.indexOf(source))} />{error && <Pressable onPress={() => setRetry(value => value + 1)}><Text style={ui.error}>{error}</Text></Pressable>}</View>
-        <View style={styles.tabs}>{sources.map((source, index) => <Category key={source} index={index} selected={selected === index} position={position} onPress={() => select(index)} />)}<Animated.View pointerEvents="none" style={[styles.underline, underline]} /></View>
+        <View onLayout={event => { const height = event.nativeEvent.layout.height; if (height > 0) setProfile(height); }}><MyProfile />{error && <Pressable onPress={() => setRetry(value => value + 1)}><Text style={ui.error}>{error}</Text></Pressable>}</View>
+        <View style={styles.tabs}>{sources.map((source, index) => <Category key={source} index={index} count={totals[source]} selected={selected === index} position={position} onPress={() => select(index)} />)}<Animated.View pointerEvents="none" style={[styles.underline, underline]} /></View>
       </Animated.View></GestureDetector>
     </View>
   </View>;
@@ -99,6 +113,6 @@ const styles = StyleSheet.create({
   topAction: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: c.soft, borderWidth: 1, borderColor: c.line }, pressed: { opacity: 0.6 },
   viewport: { flex: 1, overflow: 'hidden' }, header: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 5, backgroundColor: c.background },
   tabs: { height: TAB_HEIGHT, flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.line },
-  category: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingBottom: 5 }, label: { fontSize: 16, fontWeight: '600', letterSpacing: 0.5 },
+  category: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6, paddingBottom: 5 }, label: { fontSize: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
   underline: { position: 'absolute', left: 0, bottom: 5, width: 24, height: 3, borderRadius: 2, backgroundColor: c.accent },
 });

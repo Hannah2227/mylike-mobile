@@ -1,6 +1,6 @@
 import { deepEqual, equal, ok } from 'node:assert/strict';
 import { test } from 'node:test';
-import { snapSpring } from '../src/mobile/motion.ts';
+import { albumSwipeStep, snapSpring } from '../src/mobile/motion.ts';
 import { createTransitionWork } from '../src/mobile/transition-work.ts';
 import { createPageSync } from '../src/mobile/page-sync.ts';
 
@@ -35,6 +35,16 @@ test('short snaps have no long fixed tail; rapid flicks clamp at the target', ()
   ok(snapSpring(800, Infinity, 800).velocity === 0);
   ok(Number.isFinite(snapSpring(NaN, 100, 0).stiffness));
   ok(Number.isFinite(snapSpring(Infinity, NaN, -1).velocity));
+});
+test('album paging accepts short intentional flicks in either direction and rejects reversals', () => {
+  for (const direction of [-1, 1] as const) {
+    const step = direction === -1 ? 1 : -1;
+    equal(albumSwipeStep(15 * direction, 500 * direction, 390), step);
+    equal(albumSwipeStep(60 * direction, 60 * direction, 390), step);
+    equal(albumSwipeStep(30 * direction, 100 * direction, 390), 0);
+    equal(albumSwipeStep(120 * direction, -500 * direction, 390), 0);
+    equal(albumSwipeStep(10 * direction, 1000 * direction, 390), 0);
+  }
 });
 test('late React acknowledgements never restart a newer swipe; queue jumps still realign', () => {
   const pages = createPageSync(0);

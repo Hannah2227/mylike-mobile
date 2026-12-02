@@ -8,7 +8,7 @@ import { decodeLibrary } from '../src/library-format.ts';
 import { duplicateCount, librarySchema, mergeLibrary } from '../src/library-data.ts';
 import { accountsSchema, addAccount, readAccounts, selectAccount } from '../src/mobile/accounts-data.ts';
 import type { QueryDb } from '../src/mobile/local-data.ts';
-import { parseSession, shuffled, type Session } from '../src/mobile/model.ts';
+import { homeSessionKey, parseSession, shuffled, type Session } from '../src/mobile/model.ts';
 import { createStore } from '../src/mobile/store-core.ts';
 import { createTransitionWork } from '../src/mobile/transition-work.ts';
 
@@ -77,6 +77,47 @@ test('failed imports roll back works, source relationships and folders, and a su
     deepEqual(await db.store.folders(), []); equal(await db.store.work(C), null); equal(await db.store.duplicateCount(favorites()), 0);
     db.sqlite.exec('DROP TRIGGER fail_import'); await db.store.importCollection(favorites());
     deepEqual(await db.store.counts(), { all: 3, likes: 2, favorites: 2 });
+  } finally { db.sqlite.close(); }
+});
+
+test('live video covers refresh library rows without adding works or replacing a cover with an invalid URL', async () => {
+  const db = connect();
+  const url = 'https://p3.douyinpic.com/current.webp?signature=a%2Fb';
+  try {
+    await db.store.importCollection(likes());
+    const revisions: number[] = [];
+    const unsubscribe = db.store.subscribeCovers(() => revisions.push(db.store.coverRevision()));
+    await db.store.updateCover(A, url);
+    equal((await db.store.page({ source: 'likes' })).items.find(item => item.id === A)?.coverUrl, url);
+    equal(db.store.coverRevision(), 1);
+    await db.store.updateCover(A, url);
+    await db.store.updateCover(A, 'https://other.test/cover.jpg');
+    await db.store.updateCover(C, url);
+    equal((await db.store.work(A))?.coverUrl, url);
+    equal(await db.store.work(C), null);
+    equal(db.store.coverRevision(), 1);
+    deepEqual(revisions, [1]);
+    unsubscribe();
+    const next = 'https://p3.douyinpic.com/current.webp?signature=fresh';
+    await db.store.updateCover(A, next);
+    equal((await db.store.page({ source: 'all' })).items.find(item => item.id === A)?.coverUrl, next);
+    deepEqual(revisions, [1]);
+  } finally { db.sqlite.close(); }
+});
+
+test('the All channel saves its prepared queue without replacing Recommendation or Likes', async () => {
+  const db = connect(); const { store } = db;
+  const recommendation = homeSessionKey('recommendation'); const all = homeSessionKey('all'); const liked = homeSessionKey('likes');
+  try {
+    await store.importCollection(likes()); await store.importCollection(favorites());
+    equal(await store.readBookmark(all), null);
+    await store.writeBookmarkQueue(recommendation, { ids: [A, B, C], index: 1, mode: 'shuffle', point: { kind: 'gallery', value: 2 } });
+    await store.writeBookmarkQueue(liked, { ids: [B, A], index: 0, mode: 'ordered', point: null });
+    const filtered = await store.queueIds({ source: 'all', filter: 'gallery' });
+    await store.writeBookmarkQueue(all, { ids: filtered, index: 0, mode: 'shuffle', point: null });
+    deepEqual(parseSession(await store.readBookmark(all))?.ids, [B, C]);
+    deepEqual(parseSession(await store.readBookmark(recommendation)), { ids: [A, B, C], index: 1, mode: 'shuffle', point: { kind: 'gallery', value: 2 } });
+    deepEqual(parseSession(await store.readBookmark(liked))?.ids, [B, A]);
   } finally { db.sqlite.close(); }
 });
 

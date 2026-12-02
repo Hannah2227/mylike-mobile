@@ -9,7 +9,7 @@ import { validName } from './local-data';
 import * as accountsStore from './accounts';
 import type { LocalAccount } from './accounts-data';
 
-type MobileContext = { revision: number; changed: () => void; importing: boolean; pick: () => Promise<boolean>; preferences: Preferences; setPreferences: (patch: Partial<Preferences>) => Promise<boolean>; ready: boolean;
+type MobileContext = { revision: number; changed: () => void; importing: boolean; importVersion: number; pick: () => Promise<boolean>; preferences: Preferences; setPreferences: (patch: Partial<Preferences>) => Promise<boolean>; ready: boolean;
   store: MobileStore; accountId: string; accounts: LocalAccount[]; switchAccount: (id: string) => Promise<void>; addAccount: (label: string) => Promise<void>; initialTab: 'home' | 'me';
   epoch: number; nickname: string; rename: (value: string) => Promise<void>; reset: (kind: 'likes' | 'favorites' | 'groups' | 'all') => Promise<void>; clear: () => Promise<void>; groupsChanged: (id: string) => void;
   marks: Record<string, Partial<Pick<Work, 'liked' | 'saved'>>>; setMark: (id: string, key: 'liked' | 'saved', value: boolean) => void };
@@ -35,6 +35,7 @@ function AccountProvider({ children, account, accounts, switchAccount, addAccoun
   const store = useMemo(() => createMobileStore(account.database), [account.database]);
   const { clearLibrary, duplicateCount, importCollection, mark, readState, resetLocal, undoSaved, writeState } = store;
   const [revision, setRevision] = useState(0); const [importing, setImporting] = useState(false);
+  const [importVersion, setImportVersion] = useState(0);
   const [preferences, set] = useState(defaultPreferences); const [ready, setReady] = useState(false);
   const busy = useRef(false);
   const [epoch, setEpoch] = useState(0); const nickname = account.label;
@@ -84,14 +85,16 @@ function AccountProvider({ children, account, accounts, switchAccount, addAccoun
         { text: '取消', style: 'cancel', onPress: () => resolve(false) }, { text: '导入', onPress: () => resolve(true) },
       ], { cancelable: false }));
       if (!accepted) return false;
-      await importCollection(library); changed(); return true;
+      await importCollection(library);
+      setImportVersion(version => version + 1);
+      changed(); return true;
     } catch (error) { Alert.alert('导入未完成', error instanceof Error ? error.message : '请重试，原有内容库已保留。'); return false; }
     finally {
       if (file?.uri.startsWith(Paths.cache.uri.replace(/\/?$/, '/'))) { try { file.delete(); } catch { /* Only the picker cache copy. */ } }
       busy.current = false; setImporting(false);
     }
   }, [changed, account.label]);
-  return <Context.Provider value={{ store, accountId: account.id, accounts, switchAccount: changeAccount, addAccount: createAccount, initialTab, revision, changed, importing, pick, preferences, setPreferences, ready, marks, setMark, epoch, nickname, rename, reset, clear, groupsChanged }}>{children}
+  return <Context.Provider value={{ store, accountId: account.id, accounts, switchAccount: changeAccount, addAccount: createAccount, initialTab, revision, changed, importing, importVersion, pick, preferences, setPreferences, ready, marks, setMark, epoch, nickname, rename, reset, clear, groupsChanged }}>{children}
     {notice && <View pointerEvents="box-none" style={styles.noticeArea}><View style={styles.notice}><Text style={{ color: '#fff', flex: 1 }}>{notice.text}</Text>{notice.action && <Pressable accessibilityRole="button" onPress={notice.action} hitSlop={12}><Text style={{ color: '#ff8ca5' }}>撤销</Text></Pressable>}</View></View>}
   </Context.Provider>;
 }

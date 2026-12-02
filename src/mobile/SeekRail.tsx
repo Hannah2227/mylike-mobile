@@ -27,4 +27,4 @@ export function SeekRail({ enabled, seconds, duration, paused, clear, bottom = 0
     {visible && <View pointerEvents="none" style={[styles.track, (scrubbing || paused) && styles.wide]}><Animated.View style={[styles.progress, style]} /></View>}
   </Animated.View></GestureDetector>;
 }
-const styles = StyleSheet.create({ hit: { position: 'absolute', bottom: 0, left: 12, right: 12, height: 36, justifyContent: 'flex-end', paddingBottom: 2 }, track: { height: 1.5, backgroundColor: '#ffffff45', borderRadius: 2, overflow: 'hidden' }, wide: { height: 3 }, progress: { height: '100%', backgroundColor: '#f5f5f5' }, time: { color: '#fff', fontWeight: '600', fontSize: 18, alignSelf: 'center', position: 'absolute', bottom: 44 } });
+const styles = StyleSheet.create({ hit: { position: 'absolute', bottom: 0, left: 12, right: 12, height: 44, justifyContent: 'flex-end', paddingBottom: 2 }, track: { height: 1.5, backgroundColor: '#ffffff45', borderRadius: 2, overflow: 'hidden' }, wide: { height: 3 }, progress: { height: '100%', backgroundColor: '#f5f5f5' }, time: { color: '#fff', fontWeight: '600', fontSize: 18, alignSelf: 'center', position: 'absolute', bottom: 44 } });

@@ -1,10 +1,10 @@
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { GestureDetector, useCompetingGestures, useExclusiveGestures, useLongPressGesture, usePanGesture, usePinchGesture, useSimultaneousGestures, useTapGesture } from 'react-native-gesture-handler';
-import Animated, { cancelAnimation, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { cancelAnimation, Easing, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { boostDropTarget } from './boost';
-import { snapSpring } from './motion';
+import { albumSwipeStep, snapSpring } from './motion';
 import { swipeStep } from './model';
 import { SlidingWorkPager } from './SlidingWorkPager';
 import { pinchTransform, type PinchOrigin } from './pinch';
@@ -12,16 +12,17 @@ import type { PageTouch, PagerHandle, WorkPagerProps } from './player-types';
 
 // The ancestor moves the three-page window; horizontal/hold/pinch take a
 // temporary input lease and never write its vertical position.
-function FeedPage({ workId, position, active, warm, retain, touch, config }: {
-  workId: string; position: number; active: boolean; warm: boolean; retain: boolean; touch: PageTouch; config: WorkPagerProps;
+function FeedPage({ workId, position, active, touch, config }: {
+  workId: string; position: number; active: boolean; touch: PageTouch; config: WorkPagerProps;
 }) {
   const { width, height, enabled, gallery, boostable, photo, photos, photoX, x, onBoost, onBoostTarget, onBoostLock, onPinch, onMotion, onPrepare, onLike, onTap, onHold } = config;
+  const swipeChannels = Boolean(config.onChannelSwipe);
   const { native, phase, owner } = touch;
   const scale = useSharedValue(1); const zoomX = useSharedValue(0); const zoomY = useSharedValue(0);
   const multi = useSharedValue(false); const hadMulti = useSharedValue(false); const cancelled = useSharedValue(false);
   const generation = useSharedValue(0); const locked = useSharedValue(false); const panning = useSharedValue(false);
   const currentPhoto = useSharedValue(active ? photo : 0); const originX = useSharedValue(0); const albumDrag = useSharedValue(false);
-  const boosting = useSharedValue(false); const boostStart = useSharedValue(0); const boostTarget = useSharedValue(false); const holdDistance = useSharedValue(12);
+  const boosting = useSharedValue(false); const boostStart = useSharedValue(0); const boostTarget = useSharedValue(false); const holdDistance = useSharedValue(10);
   const pinchOrigin = useSharedValue<PinchOrigin>({ scale: 1, x: 0, y: 0, focalX: 0, focalY: 0 });
   const allowed = useDerivedValue(() => enabled && active && phase.value === 0);
   const latest = useRef({ active, enabled, config }); latest.current = { active, enabled, config };
@@ -32,10 +33,13 @@ function FeedPage({ workId, position, active, warm, retain, touch, config }: {
   const commitSide = useCallback((token: number) => {
     if (alive.current && latest.current.active && latest.current.enabled && generation.value === token) latest.current.config.onSide('author');
   }, [generation]);
+  const commitChannel = useCallback((step: -1 | 1, token: number) => {
+    if (alive.current && latest.current.active && latest.current.enabled && generation.value === token) latest.current.config.onChannelSwipe?.(step);
+  }, [generation]);
   useLayoutEffect(() => {
     generation.value++; cancelled.value = true; locked.value = false; panning.value = false;
     cancelAnimation(scale); cancelAnimation(zoomX); cancelAnimation(zoomY); scale.value = 1; zoomX.value = 0; zoomY.value = 0;
-    multi.value = false; hadMulti.value = false; boosting.value = false; boostTarget.value = false; holdDistance.value = 12;
+    multi.value = false; hadMulti.value = false; boosting.value = false; boostTarget.value = false; holdDistance.value = 10;
     if (owner.value === position) {
       cancelAnimation(photoX); cancelAnimation(x); x.value = 0; owner.value = -1;
       onBoost(false); onBoostTarget(false); onPinch(false); onMotion(phase.value !== 0);
@@ -57,7 +61,7 @@ function FeedPage({ workId, position, active, warm, retain, touch, config }: {
     'worklet'; if (!allowed.value || cancelled.value || multi.value) return;
     hadMulti.value = true; multi.value = true; generation.value++; locked.value = false; panning.value = false;
     cancelAnimation(photoX); cancelAnimation(x); photoX.value = -currentPhoto.value * width; x.value = 0; owner.value = position;
-    boosting.value = false; boostTarget.value = false; holdDistance.value = 12;
+    boosting.value = false; boostTarget.value = false; holdDistance.value = 10;
     scheduleOnRN(onBoost, false); scheduleOnRN(onBoostTarget, false); scheduleOnRN(onPrepare, false); scheduleOnRN(onPinch, true); scheduleOnRN(onMotion, true);
   }
   const pinch = usePinchGesture({ enabled: allowed, simultaneousWith: native,
@@ -74,30 +78,53 @@ function FeedPage({ workId, position, active, warm, retain, touch, config }: {
       scale.value = withTiming(1, { duration: 180 }, done => { if (done && token === generation.value) { multi.value = false; release(); scheduleOnRN(onPinch, false); } });
     },
   });
-  const pan = usePanGesture({ enabled: allowed, activeOffsetX: [-14, 14], failOffsetY: [-14, 14], maxPointers: 1, block: native,
+  function dragHorizontal(translation: number) {
+    'worklet';
+    if (albumDrag.value) {
+      const delta = originX.value + translation + currentPhoto.value * width;
+      const edge = currentPhoto.value === 0 && delta > 0 || currentPhoto.value >= photos - 1 && delta < 0;
+      photoX.value = -currentPhoto.value * width + Math.max(-width, Math.min(width, delta * (edge ? 0.22 : 1)));
+    } else if (!swipeChannels) {
+      const next = Math.max(-width, Math.min(0, originX.value + translation));
+      if (x.value === 0 && next < 0) scheduleOnRN(onPrepare, true);
+      x.value = next;
+    }
+  }
+  const pan = usePanGesture({ enabled: allowed, activeOffsetX: [-8, 8], failOffsetY: [-11, 11], maxPointers: 1, block: native,
     onActivate: e => {
       'worklet'; if (multi.value || hadMulti.value || cancelled.value) return;
       generation.value++; cancelAnimation(photoX); cancelAnimation(x); owner.value = position; locked.value = false; panning.value = true; albumDrag.value = gallery;
-      originX.value = (gallery ? photoX.value : x.value) - e.translationX;
-      scheduleOnRN(onMotion, true); if (!gallery && e.translationX < 0) scheduleOnRN(onPrepare, true);
+      originX.value = gallery ? photoX.value : x.value;
+      dragHorizontal(e.translationX);
+      scheduleOnRN(onMotion, true);
     },
     onUpdate: e => {
       'worklet'; if (!panning.value || locked.value || multi.value || hadMulti.value || cancelled.value) return;
-      if (albumDrag.value) {
-        const delta = originX.value + e.translationX + currentPhoto.value * width;
-        const edge = currentPhoto.value === 0 && delta > 0 || currentPhoto.value >= photos - 1 && delta < 0;
-        photoX.value = -currentPhoto.value * width + Math.max(-width, Math.min(width, delta * (edge ? 0.22 : 1)));
-      } else x.value = Math.max(-width, Math.min(0, originX.value + e.translationX));
+      dragHorizontal(e.translationX);
     },
     onDeactivate: e => {
       'worklet'; if (!panning.value || multi.value || hadMulti.value || cancelled.value) return;
       panning.value = false; locked.value = true; const token = ++generation.value;
+      const step = e.canceled ? 0 : swipeStep(e.translationX, e.velocityX, width);
       if (albumDrag.value) {
-        const next = Math.max(0, Math.min(photos - 1, currentPhoto.value + (e.canceled ? 0 : swipeStep(photoX.value + currentPhoto.value * width, e.velocityX, width))));
-        photoX.value = withSpring(-next * width, snapSpring(-next * width - photoX.value, e.velocityX, width), done => {
+        const outside = step < 0 && currentPhoto.value === 0 || step > 0 && currentPhoto.value >= photos - 1;
+        if (swipeChannels && step && outside) {
+          photoX.value = -currentPhoto.value * width;
+          locked.value = false; release(); scheduleOnRN(commitChannel, step, token); return;
+        }
+        const distance = originX.value + e.translationX + currentPhoto.value * width;
+        const delta = e.canceled ? 0 : albumSwipeStep(distance, e.velocityX, width);
+        const next = Math.max(0, Math.min(photos - 1, currentPhoto.value + delta));
+        const destination = -next * width;
+        const remaining = Math.abs(destination - photoX.value);
+        const duration = remaining < 0.5 ? 0 : 55 + 85 * Math.min(1, remaining / Math.max(1, width));
+        photoX.value = withTiming(destination, { duration, easing: Easing.out(Easing.quad) }, done => {
           if (token !== generation.value) return; locked.value = false;
           if (done) { currentPhoto.value = next; scheduleOnRN(commitPhoto, next, token); release(); }
         });
+      } else if (swipeChannels) {
+        locked.value = false; release();
+        if (step) scheduleOnRN(commitChannel, step, token);
       } else {
         const step = e.canceled ? 0 : swipeStep(x.value, e.velocityX, width); const target = step > 0 ? -width : 0;
         x.value = withSpring(target, snapSpring(target - x.value, e.velocityX, width), done => {
@@ -108,9 +135,9 @@ function FeedPage({ workId, position, active, warm, retain, touch, config }: {
     },
     onFinalize: () => { 'worklet'; if (panning.value && !multi.value && !locked.value) { panning.value = false; photoX.value = -currentPhoto.value * width; x.value = 0; release(); scheduleOnRN(onPrepare, false); } },
   });
-  const double = useTapGesture({ enabled: allowed, numberOfTaps: 2, maxDelay: 240, maxDistance: 12, block: native,
+  const double = useTapGesture({ enabled: allowed, numberOfTaps: 2, maxDelay: 240, maxDistance: 10, block: native,
     onActivate: () => { 'worklet'; if (!locked.value && !multi.value && !hadMulti.value && !cancelled.value) scheduleOnRN(onLike); } });
-  const single = useTapGesture({ enabled: allowed, maxDuration: 250, maxDistance: 12, block: native,
+  const single = useTapGesture({ enabled: allowed, maxDuration: 250, maxDistance: 10, block: native,
     onActivate: () => { 'worklet'; if (!locked.value && !multi.value && !hadMulti.value && !cancelled.value) scheduleOnRN(onTap); } });
   const hold = useLongPressGesture({ enabled: allowed, minDuration: 450, maxDistance: holdDistance, numberOfPointers: 1, shouldCancelWhenOutside: false, block: native,
     onActivate: e => {
@@ -128,7 +155,7 @@ function FeedPage({ workId, position, active, warm, retain, touch, config }: {
       'worklet'; if (owner.value !== position || multi.value) return;
       if (boosting.value) {
         const commit = !e.canceled && !cancelled.value && boostable && !hadMulti.value && boostDropTarget(boostStart.value, e.y, height, boostTarget.value);
-        boosting.value = false; boostTarget.value = false; holdDistance.value = 12;
+        boosting.value = false; boostTarget.value = false; holdDistance.value = 10;
         if (commit) scheduleOnRN(onBoostLock, workId); scheduleOnRN(onBoost, false); scheduleOnRN(onBoostTarget, false);
       }
       if (!panning.value && !locked.value) release();
@@ -136,16 +163,16 @@ function FeedPage({ workId, position, active, warm, retain, touch, config }: {
   });
   const taps = useExclusiveGestures(double, single); const singleFinger = useCompetingGestures(pan, hold, taps); const gesture = useSimultaneousGestures(pinch, singleFinger);
   const zoomStyle = useAnimatedStyle(() => ({ transform: [{ translateX: zoomX.value }, { translateY: zoomY.value }, { scale: scale.value }] }));
-  return <View style={StyleSheet.absoluteFill}>
-    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { overflow: 'hidden' }]}><Animated.View style={[StyleSheet.absoluteFill, zoomStyle]}>{config.renderMedia(workId, active, warm, retain)}</Animated.View></View>
+  return <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { overflow: 'hidden' }]}><Animated.View style={[StyleSheet.absoluteFill, zoomStyle]}>{config.renderMedia(workId, active)}</Animated.View></View>
     <GestureDetector gesture={gesture}><Animated.View style={StyleSheet.absoluteFill} /></GestureDetector>
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>{config.renderChrome(workId, active, native)}</View>
   </View>;
 }
 
 export const FeedPager = forwardRef<PagerHandle, WorkPagerProps>(function FeedPager(config, ref) {
-  const renderPage = useCallback((workId: string, position: number, active: boolean, warm: boolean, retain: boolean, touch: PageTouch) =>
-    <FeedPage workId={workId} position={position} active={active} warm={warm} retain={retain} touch={touch} config={config} />, [config]);
+  const renderPage = useCallback((workId: string, position: number, active: boolean, touch: PageTouch) =>
+    <FeedPage workId={workId} position={position} active={active} touch={touch} config={config} />, [config]);
   return <SlidingWorkPager ref={ref} ids={config.ids} index={config.index} width={config.width} height={config.height} enabled={config.enabled}
-    onCommit={config.onCommit} onMotion={config.onMotion} onPlaybackTarget={config.onPlaybackTarget} renderPage={renderPage} />;
+    frames={config.frames} onCommit={config.onCommit} onWaitForFrame={config.onWaitForFrame} onMotion={config.onMotion} renderPage={renderPage} />;
 });

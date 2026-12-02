@@ -1,7 +1,7 @@
 import { deepEqual, equal } from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { mobileSchema, parsePreferences, parseSession, queueQuery, restoreSession, shuffled, swipeStep, whereScope, workSelect } from '../src/mobile/model.ts';
+import { mobileSchema, parsePreferences, parseSession, queueQuery, restoreRecommendation, restoreSession, shuffled, swipeStep, whereScope, workSelect } from '../src/mobile/model.ts';
 
 test('local overrides survive reimport, remain independent, and do not remove all works', () => {
   const db = new DatabaseSync(':memory:');
@@ -20,6 +20,7 @@ test('queue restore keeps the snapshot, ignores new imports, and repairs a missi
   const saved = JSON.stringify({ ids: ['1','2','3'], index: 1, mode: 'shuffle', point: { kind: 'video', value: 12 } });
   deepEqual(restoreSession(saved, ['1','2','3','4'], 'shuffle'), { ids: ['1','2','3'], index: 1, mode: 'shuffle', point: { kind: 'video', value: 12 } });
   deepEqual(restoreSession(saved, ['1','3','4'], 'shuffle'), { ids: ['1','3'], index: 0, mode: 'shuffle', point: null });
+  deepEqual(restoreRecommendation(saved, ['1','2','3','4']), { ids: ['1','2','3','4'], index: 1, mode: 'shuffle', point: { kind: 'video', value: 12 } });
   equal(parseSession('{"ids":["1","1"],"index":0,"mode":"shuffle"}'), null);
 });
 test('shuffling does not repeat within a round or at the round boundary', () => {
@@ -35,7 +36,9 @@ test('date filtering binds Beijing month bounds and treats search as literal tex
 });
 test('cancelled short drags and opposite flicks do not advance; malformed preferences recover', () => {
   equal(swipeStep(0, 0, 0), 0);
-  equal(swipeStep(20, 1200, 800), 0); equal(swipeStep(-50, 900, 800), 0); equal(swipeStep(-50, -900, 800), 1); equal(swipeStep(300, 0, 800), -1);
+  equal(swipeStep(12, 1200, 390), 0); equal(swipeStep(-95, 900, 390), 0);
+  equal(swipeStep(-20, -560, 390), 1); equal(swipeStep(20, 560, 390), -1);
+  equal(swipeStep(-90, 0, 390), 1); equal(swipeStep(90, 0, 390), -1);
   deepEqual(parsePreferences('{"rate":100,"auto":true,"clear":false}'), { rate: 1, auto: true, clear: false });
 });
 

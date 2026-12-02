@@ -1,5 +1,6 @@
-import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEvent } from 'expo';
+import { useVideoPlayer } from 'expo-video';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { AppState } from 'react-native';
 import { mediaHeaders } from './douyin';
 
@@ -27,72 +28,70 @@ export function GalleryMusic({ candidates, enabled, stopMusic, onUnavailable }: 
 
 function Track({ uri, enabled, stopMusic, onFailure }: MusicProps & { uri: string; onFailure: () => void }) {
   const source = useMemo(() => ({ uri, headers: mediaHeaders }), [uri]);
-  const player = useAudioPlayer(source);
-  const status = useAudioPlayerStatus(player);
+  // Keep all feed audio in expo-video's audio session. Releasing the last
+  // expo-audio player can deactivate the session under the incoming video.
+  const player = useVideoPlayer(source, value => {
+    value.loop = true;
+    value.audioMixingMode = 'mixWithOthers';
+    value.staysActiveInBackground = false;
+  });
+  const { status } = useEvent(player, 'statusChange', { status: player.status });
   const [foreground, setForeground] = useState(appIsForeground);
   const wanted = useRef(false);
+  const issued = useRef(false);
   const failure = useRef(onFailure);
   failure.current = onFailure;
-  const started = status.playing || status.currentTime > 0;
   const shouldPlay = enabled && foreground;
+  const stop = useCallback(() => {
+    wanted.current = false;
+    if (!issued.current) return;
+    issued.current = false;
+    player.pause();
+  }, [player]);
 
   useLayoutEffect(() => {
-    const stop = () => {
-      wanted.current = false;
-      player.pause();
-    };
     stopMusic.current = stop;
     return () => {
-      wanted.current = false;
-      player.pause();
+      stop();
       if (stopMusic.current === stop) stopMusic.current = null;
     };
-  }, [player, stopMusic]);
+  }, [stop, stopMusic]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
       const next = state === 'active';
-      if (!next) {
-        wanted.current = false;
-        player.pause();
-      }
+      if (!next) stop();
       setForeground(next);
     });
     return () => subscription.remove();
-  }, [player]);
+  }, [stop]);
+
+  useLayoutEffect(() => {
+    wanted.current = shouldPlay && appIsForeground();
+    if (!wanted.current) stop();
+  }, [shouldPlay, stop]);
+
+  useLayoutEffect(() => {
+    if (!wanted.current || issued.current || !appIsForeground() || status !== 'readyToPlay') return;
+    issued.current = true;
+    player.play();
+  }, [shouldPlay, status, player]);
 
   useEffect(() => {
-    wanted.current = shouldPlay && appIsForeground();
-    if (!wanted.current) {
-      player.pause();
-      return;
-    }
-    let active = true;
-    player.loop = true;
-    void setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: false }).then(() => {
-      if (active && wanted.current) player.play();
-    }).catch(() => {
-      if (active && wanted.current) failure.current();
-    });
-    return () => { active = false; };
-  }, [shouldPlay, player]);
+    if (!shouldPlay || !wanted.current || status !== 'error') return;
+    stop();
+    failure.current();
+  }, [shouldPlay, status, stop]);
 
   useEffect(() => {
     if (!shouldPlay) return;
-    function next() {
-      if (!wanted.current) return;
-      wanted.current = false;
-      player.pause();
+    const timeout = setTimeout(() => {
+      if (!wanted.current || player.playing || player.currentTime > 0) return;
+      stop();
       failure.current();
-    }
-    if (status.error) {
-      next();
-      return;
-    }
-    if (started) return;
-    const timeout = setTimeout(next, 12_000);
+    }, 12_000);
     return () => clearTimeout(timeout);
-  }, [shouldPlay, player, started, status.error]);
+  }, [shouldPlay, player, stop]);
 
   return null;
 }

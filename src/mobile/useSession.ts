@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { restoreSession, shuffled, type Point, type Scope, type Session } from './model';
+import { parseSession, recommendationSessionKey, restoreRecommendation, restoreSession, shuffled, type Point, type Scope, type Session } from './model';
 import { useMobile } from './context';
 import { createTransitionWork } from './transition-work';
 let activationNumber = 0;
+const emptyPlaylist: Session = { ids: [], index: 0, mode: 'shuffle', point: null };
 
 export function useSession(key: string, scope: Scope, initial?: Session, title = '继续观看') {
   const { store } = useMobile(); const { queueIds, readBookmark, updateWatchPoint, visit, writeBookmarkPoint, writeBookmarkQueue } = store;
@@ -11,6 +12,8 @@ export function useSession(key: string, scope: Scope, initial?: Session, title =
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const persistent = key.startsWith('home:');
+  const preparedChannel = key.startsWith('home:prepared:');
+  const recommendation = key === recommendationSessionKey;
   const current = useRef<Session | null>(null);
   const point = useRef<Point | null>(null);
   const generation = useRef(0);
@@ -42,8 +45,13 @@ export function useSession(key: string, scope: Scope, initial?: Session, title =
   useEffect(() => {
     const request = ++generation.current; let mounted = true;
     setLoading(true); setError('');
-    const task = initialRef.current ? Promise.resolve(initialRef.current) : Promise.all([queueIds(scopeRef.current), readBookmark(key)])
-      .then(([pool, saved]) => restoreSession(saved, pool, scopeRef.current.source === 'all' && key.startsWith('home:') ? 'shuffle' : 'ordered'));
+    const load = async () => {
+      if (initialRef.current) return initialRef.current;
+      if (preparedChannel) return parseSession(await readBookmark(key)) ?? emptyPlaylist;
+      const [pool, saved] = await Promise.all([queueIds(scopeRef.current), readBookmark(key)]);
+      return recommendation ? restoreRecommendation(saved, pool) : restoreSession(saved, pool, 'ordered');
+    };
+    const task = load();
     void task.then(value => { if (mounted && request === generation.current) select(value); })
       .catch(() => { if (mounted) setError('无法建立播放队列。'); })
       .finally(() => { if (mounted) setLoading(false); });
@@ -54,7 +62,7 @@ export function useSession(key: string, scope: Scope, initial?: Session, title =
       writes.hold(false);
       if (persistent && value?.ids[value.index]) enqueue(() => writeBookmarkPoint(key, value.ids[value.index], last), `bookmark:${key}`);
     };
-  }, [key, select, enqueue, persistent, suspend, writes]);
+  }, [key, select, enqueue, persistent, preparedChannel, recommendation, suspend, writes]);
   const watch = useCallback((id: string, at: Point) => {
     const active = current.current; if (!active || active.ids[active.index] !== id || watched.current === id) return;
     token.current ||= `${keyRef.current}:${Date.now()}:${++activationNumber}`;
@@ -79,22 +87,23 @@ export function useSession(key: string, scope: Scope, initial?: Session, title =
   const refresh = useCallback(async () => {
     const request = ++generation.current; setLoading(true); setError('');
     try {
+      if (preparedChannel) {
+        const saved = parseSession(await readBookmark(key));
+        if (request === generation.current) select(saved ?? current.current ?? emptyPlaylist);
+        return;
+      }
       const ids = await queueIds(scopeRef.current);
       if (request !== generation.current) return;
-      const active = current.current; const mode = keyRef.current.startsWith('home:all') ? 'shuffle' : active?.mode ?? 'ordered';
+      const active = current.current; const mode = recommendation ? 'shuffle' : active?.mode ?? 'ordered';
       select({ ids: mode === 'shuffle' ? shuffled(ids, active?.ids[active.index]) : ids, index: 0, mode, point: null });
     } catch { if (request === generation.current) setError('无法刷新播放队列。'); }
     finally { if (request === generation.current) setLoading(false); }
-  }, [select]);
-  const reshuffle = useCallback(() => {
-    const active = current.current; if (!active?.ids.length) return;
-    select({ ids: shuffled(active.ids, active.ids[active.index]), index: 0, mode: 'shuffle', point: null });
-  }, [select]);
+  }, [key, preparedChannel, recommendation, readBookmark, queueIds, select]);
   const next = useCallback(() => {
     const active = current.current; if (!active) return false;
     if (active.index < active.ids.length - 1) return moveTo(active.index + 1);
-    if (keyRef.current === 'home:all') { void refresh(); return true; }
+    if (keyRef.current === recommendationSessionKey) { void refresh(); return true; }
     return false;
   }, [moveTo, refresh]);
-  return { session, version, loading, error, checkpoint, moveTo, refresh, reshuffle, next, watch, suspend, deferWrites };
+  return { session, version, loading, error, checkpoint, moveTo, refresh, next, watch, suspend, deferWrites };
 }
