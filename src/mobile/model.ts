@@ -13,8 +13,12 @@ export type Scope = { source: Source; search?: string; filter?: LibraryFilter; p
 export type Work = LibraryWork & { liked: boolean; saved: boolean };
 export type Point = { kind: 'video' | 'gallery'; value: number };
 export type Session = { ids: string[]; index: number; mode: 'ordered' | 'shuffle'; point: Point | null };
-export type Preferences = { auto: boolean; rate: number; clear: boolean };
-export const defaultPreferences: Preferences = { auto: false, rate: 1, clear: false };
+export type Preferences = { auto: boolean; rate: number; clear: boolean; channel: HomeChannel; warm: boolean };
+export const defaultPreferences: Preferences = { auto: false, rate: 1, clear: false, channel: 'recommendation', warm: true };
+// 移动预热开关：开着时 Wi-Fi 和移动网络都预热；关着时只有 Wi-Fi 预热。
+export function warmupAllowed(mobileWarm: boolean, wifi: boolean): boolean {
+  return mobileWarm || wifi;
+}
 export const rates = [0.75, 1, 1.25, 1.5, 2];
 export const mobileSchema = `
   CREATE TABLE IF NOT EXISTS mobile_marks (
@@ -95,7 +99,11 @@ export function restoreRecommendation(value: string | null, pool: string[]): Ses
   return added.length ? { ...session, ids: [...session.ids, ...added] } : session;
 }
 export function parsePreferences(value: string | null): Preferences {
-  try { const p = JSON.parse(value ?? '{}'); return { auto: p.auto === true, clear: p.clear === true, rate: rates.includes(p.rate) ? p.rate : 1 }; }
+  try {
+    const p = JSON.parse(value ?? '{}');
+    const channel = homeChannels.some(([key]) => key === p.channel) ? p.channel as HomeChannel : defaultPreferences.channel;
+    return { auto: p.auto === true, clear: p.clear === true, rate: rates.includes(p.rate) ? p.rate : 1, channel, warm: p.warm !== false };
+  }
   catch { return { ...defaultPreferences }; }
 }
 export function swipeStep(distance: number, velocity: number, extent: number): -1 | 0 | 1 {
@@ -106,3 +114,4 @@ export function swipeStep(distance: number, velocity: number, extent: number): -
   if (Math.abs(distance) < extent * 0.22 && !(fast && Math.abs(distance) >= 18)) return 0;
   return distance < 0 ? 1 : -1;
 }
+

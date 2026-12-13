@@ -11,7 +11,7 @@ import { mediaHeaders } from '../douyin';
 import { useMobile } from './context';
 import { LibraryScreen, type OpenQueue } from './LibraryScreen';
 import { MediaSlot, type MediaControl, type MediaInfo } from './Media';
-import { homeChannels, homeSessionKey, rates, swipeStep, type HomeChannel, type Scope, type Session } from './model';
+import { homeChannels, homeSessionKey, rates, swipeStep, warmupAllowed, type HomeChannel, type Scope, type Session } from './model';
 import { SeekRail } from './SeekRail';
 
 import { FolderSheet } from './FolderSheet';
@@ -25,6 +25,7 @@ import { ShareActions } from './WorkActions';
 import { usePrefetch } from './usePrefetch';
 import { createFeedPlayback } from './playback';
 import { buildPlaybackWindow } from './window-paging';
+import { useWifiConnected } from './network';
 
 type Side = 'feed' | 'author';
 const emptyInfo: MediaInfo = { id: '', work: null, data: null, error: '', photos: 1, hasLive: false, musicUnavailable: false, livePhase: 'none' };
@@ -141,13 +142,18 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   }, [videoPlayback, id, wantsVideo, videoRate, preferences.auto, version]);
   useLayoutEffect(() => () => videoPlayback.select(null), [videoPlayback]);
   boostActive.current = interactive && !pinching;
+  // 移动预热开关：开着就 Wi-Fi 和移动网络都预热；关着只认 Wi-Fi，移动网络按需加载。
+  const wifi = useWifiConnected();
+  const warm = warmupAllowed(preferences.warm, wifi);
   // 取链要比首帧早：当前页详情一到就开始预热相邻作品，别等画面出来才排队。
-  const canPrefetch = playing && Boolean(current.data) && !current.error;
+  const canPrefetch = warm && playing && Boolean(current.data) && !current.error;
   const nextId = swipeQueue.ids[pageIndex + 1]; const previousId = swipeQueue.ids[pageIndex - 1];
   const requestedFrame = frameRequest?.from === id ? frameRequest : null;
   const requestedTarget = requestedFrame?.direction === 1 ? nextId : requestedFrame ? previousId : undefined;
   const nativeWarmId = requestedTarget ?? nextId ?? previousId;
-  const canWarmVideo = playing && Boolean(current.data) && !current.error;
+  const canWarmVideo = warm && playing && (Boolean(requestedTarget) || canPrefetch && (gallery || Boolean(current.error) || bufferReadyId === id));
+  const waitingForNeighbor = playing && requestedTarget && !frameState[requestedTarget];
+  const neighborError = requestedTarget && previews[requestedTarget]?.error;
   const attemptedSkip = requestedFrame !== null && skipped.has(requestedFrame.target);
   const noPlayableNeighbor = playing && attemptedSkip && !requestedTarget;
   usePrefetch(swipeQueue.ids, pageIndex, interactive && !pinching && canPrefetch);
@@ -197,6 +203,14 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   function openComments() { exitPinchClear(); setCommentsClosing(false); setCommentCloseRequest(0); setComments(true); }
   function closeSide() { x.value = withTiming(0, { duration: 210 }); setSide('feed'); setPrepared(false); }
   function openSide(value: 'author') { exitPinchClear(); setPrepared(true); setSide(value); x.value = withTiming(-width, { duration: 210 }); }
+  // 和抖音一致：首页第一次返回只提示，两秒内再按一次才真的退出。
+  const [exitTip, setExitTip] = useState(false);
+  const exitArmed = useRef(false); const exitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disarmExit = useCallback(() => {
+    if (exitTimer.current) { clearTimeout(exitTimer.current); exitTimer.current = null; }
+    exitArmed.current = false; setExitTip(false);
+  }, []);
+  useEffect(() => () => { if (exitTimer.current) clearTimeout(exitTimer.current); }, []);
   useEffect(() => {
     if (!visible || !focused) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -206,9 +220,16 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
         else exitPinchClear();
         return true;
       }
-      if (side !== 'feed') { closeSide(); return true; } return false;
+      if (side !== 'feed') { closeSide(); return true; }
+      if (comments) { setCommentCloseRequest(value => value + 1); return true; }
+      if (panel) { setPanel(null); return true; }
+      if (exitArmed.current) { disarmExit(); BackHandler.exitApp(); return true; }
+      exitArmed.current = true; setExitTip(true);
+      if (exitTimer.current) clearTimeout(exitTimer.current);
+      exitTimer.current = setTimeout(() => { exitTimer.current = null; exitArmed.current = false; setExitTip(false); }, 2000);
+      return true;
     }); return () => subscription.remove();
-  }, [side, visible, focused, pinchClear, clearZoomed, exitPinchClear]);
+  }, [side, visible, focused, comments, panel, disarmExit, pinchClear, clearZoomed, exitPinchClear]);
   const authorPan = usePanGesture({ enabled: side === 'author', activeOffsetX: [-10, 10], failOffsetY: [-14, 14],
     onUpdate: e => { 'worklet'; x.value = -width + Math.max(0, Math.min(width, e.translationX)); },
     onDeactivate: e => { 'worklet'; if (!e.canceled && swipeStep(e.translationX, e.velocityX, width) === -1) scheduleOnRN(closeSide); else x.value = withTiming(-width); },
@@ -347,6 +368,7 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
       {error && !chromeHidden && <Pressable style={[styles.error, { top: chrome.top + 65 }]} onPress={() => void refresh()}><Text style={ui.error}>{error} · 点按重试</Text></Pressable>}
       {!chromeHidden && <Animated.View pointerEvents="none" style={[styles.heart, heartStyle]}><Ionicons name="heart" size={110} color="#fc2f56" /></Animated.View>}
     </Animated.View>
+    {exitTip && <View pointerEvents="none" style={[styles.exitTip, { bottom: Math.max(insets.bottom, bottomInset) + 96 }]}><Text style={styles.exitTipText}>再按一次退出</Text></View>}
     <GestureDetector gesture={authorPan}><Animated.View pointerEvents={side === 'author' ? 'auto' : 'none'} style={[StyleSheet.absoluteFill, ui.screen, { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }, authorStyle]}>
       <View style={styles.authorHeader}><IconButton name="chevron-back" label="返回播放" onPress={closeSide} /><Text style={ui.text}>作者</Text><View style={ui.icon} /></View>
       <LibraryScreen key={`${authorGroup}:${current.data?.authorSecUid ?? ''}`} author={authorGroup} authorSecUid={current.data?.authorSecUid} visible={focused && visible && (side === 'author' || prepared)} onOpen={openAuthorWork} />
@@ -379,6 +401,8 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
 const styles = StyleSheet.create({
   neighborWait: { position: 'absolute', alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 15, backgroundColor: '#17171acc' },
   neighborWaitText: { color: '#fff', fontSize: 12 },
+  exitTip: { position: 'absolute', alignSelf: 'center', paddingHorizontal: 18, paddingVertical: 10, borderRadius: 20, backgroundColor: '#00000099' },
+  exitTipText: { color: '#ffffffe6', fontSize: 13 },
   root: { flex: 1, backgroundColor: '#151723', overflow: 'hidden' }, feed: { backgroundColor: '#000' }, media: { position: 'absolute', left: 0, right: 0, top: 0 },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 20, padding: 30 },
   header: { position: 'absolute', top: 0, left: 5, right: 5, height: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', zIndex: 5 },
