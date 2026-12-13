@@ -36,14 +36,20 @@ function QueueRow({ id, index, active, onPress }: { id: string; index: number; a
   useEffect(() => { let alive = true; void readWork(id).then(value => { if (alive && value) setTitle(value.title || id); }).catch(() => {}); return () => { alive = false; }; }, [id]);
   return <Pressable onPress={onPress} accessibilityState={{ selected: active }} style={[styles.queueItem, active && { backgroundColor: '#49313e' }]}><Text numberOfLines={1} style={ui.text}>{index + 1} · {title}</Text></Pressable>;
 }
-export function FeedScreen({ channel, visible = true, initial, scope: suppliedScope, sessionKey, title, bottomInset = 0, onChannel, onChoosePlaylist, onImport, onOpen, onBack, onOverlay, onTemporaryClear }: {
+export function FeedScreen({ channel, visible = true, initial, scope: suppliedScope, sessionKey, title, bottomInset = 0, onChannel, onChoosePlaylist, onImport, onOpen, onBack, onOverlay, onTemporaryClear, onClearScreen }: {
   channel?: HomeChannel; visible?: boolean; initial?: Session; scope?: Scope; sessionKey?: string; title?: string; bottomInset?: number;
-  onChannel?: (value: HomeChannel) => void; onChoosePlaylist?: () => void; onImport: () => void; onOpen: OpenQueue; onBack?: () => void; onOverlay?: (value: boolean) => void; onTemporaryClear?: (value: boolean) => void;
+  onChannel?: (value: HomeChannel) => void; onChoosePlaylist?: () => void; onImport: () => void; onOpen: OpenQueue; onBack?: () => void; onOverlay?: (value: boolean) => void; onTemporaryClear?: (value: boolean) => void; onClearScreen?: (value: boolean) => void;
 }) {
   const window = useWindowDimensions(); const insets = useSafeAreaInsets(); const focused = useIsFocused();
   const [viewport, setViewport] = useState({ width: 0, height: 0 }); const width = viewport.width || window.width; const height = viewport.height;
   const { preferences, setPreferences, revision, importing, marks, setMark } = useMobile();
-  const playbackHeight = mediaAreaHeight(height, insets.bottom, bottomInset, preferences.clear);
+  // 双指捏放带出来的临时清屏，只活在当前浏览过程里，不写进偏好设置。
+  const [pinchClear, setPinchClear] = useState(false);
+  const [clearZoomed, setClearZoomed] = useState(false);
+  const [zoomReset, setZoomReset] = useState(0);
+  const exitPinchClear = useCallback(() => { setPinchClear(false); setClearZoomed(false); setZoomReset(token => token + 1); }, []);
+  const clearScreen = preferences.clear || pinchClear;
+  const playbackHeight = mediaAreaHeight(height, insets.bottom, bottomInset, clearScreen);
   const chrome = feedChrome(playbackHeight, { ...insets, bottom: 0 });
   const captionLayout = { bottom: chrome.captionBottom, left: chrome.left, right: Math.max(70, insets.right + 62) };
   const toolbarLayout = { bottom: chrome.toolbarBottom, right: chrome.right, gap: chrome.gap };
@@ -126,7 +132,7 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const boostable = !gallery || current.hasLive;
   const boosted = playbackStateId.current === id && (edgeHeld || boostLocked) && boostable;
   const mediaPaused = playbackStateId.current === id && paused && !(edgeHeld && boostable);
-  const chromeHidden = preferences.clear || edgeHeld;
+  const chromeHidden = clearScreen || edgeHeld;
   const playing = focused && visible && foreground && height > 0 && side === 'feed' && !importing && !loading && panel === null && !groupId;
   const needsFrame = playing && Boolean(id) && !frameState[id] && !current.error;
   const [waitingId, setWaitingId] = useState('');
@@ -171,10 +177,11 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   useLayoutEffect(() => setFrameRequest(null), [id, version]);
   useEffect(() => { const subscription = AppState.addEventListener('change', state => {
     setForeground(state === 'active');
-    if (state !== 'active') { videoPlayback.select(null); setEdgeHeld(false); setBoostLocked(false); setBoostTarget(false); setPinching(false); }
-  }); return () => subscription.remove(); }, [videoPlayback]);
-  useEffect(() => { if (!visible || !focused) { setComments(false); setPanel(null); setEdgeHeld(false); setBoostLocked(false); setBoostTarget(false); setPinching(false); setGroupId(null); } }, [visible, focused]);
+    if (state !== 'active') { videoPlayback.select(null); setEdgeHeld(false); setBoostLocked(false); setBoostTarget(false); setPinching(false); exitPinchClear(); }
+  }); return () => subscription.remove(); }, [videoPlayback, exitPinchClear]);
+  useEffect(() => { if (!visible || !focused) { setComments(false); setPanel(null); setEdgeHeld(false); setBoostLocked(false); setBoostTarget(false); setPinching(false); exitPinchClear(); setGroupId(null); } }, [visible, focused, exitPinchClear]);
   useEffect(() => { onTemporaryClear?.(edgeHeld && visible && focused && foreground && side === 'feed'); return () => onTemporaryClear?.(false); }, [edgeHeld, visible, focused, foreground, side, onTemporaryClear]);
+  useEffect(() => { onClearScreen?.(pinchClear && visible && focused && foreground && side === 'feed'); return () => onClearScreen?.(false); }, [pinchClear, visible, focused, foreground, side, onClearScreen]);
   useEffect(() => { onOverlay?.(side !== 'feed'); return () => onOverlay?.(false); }, [side, onOverlay]);
   const receiveInfo = useCallback((value: MediaInfo) => {
     setPreviews(previous => Object.fromEntries([...Object.entries(previous).filter(([key]) => key !== value.id).slice(-7), [value.id, value]]));
@@ -197,15 +204,21 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const pause = useCallback(() => setPaused(true), []);
   const closeComments = useCallback(() => { setComments(false); setCommentsClosing(false); }, []);
   const beginCommentClose = useCallback(() => setCommentsClosing(true), []);
-  function openComments() { setCommentsClosing(false); setCommentCloseRequest(0); setComments(true); }
+  function openComments() { exitPinchClear(); setCommentsClosing(false); setCommentCloseRequest(0); setComments(true); }
   function closeSide() { x.value = withTiming(0, { duration: 210 }); setSide('feed'); setPrepared(false); }
-  function openSide(value: 'author') { setPrepared(true); setSide(value); x.value = withTiming(-width, { duration: 210 }); }
+  function openSide(value: 'author') { exitPinchClear(); setPrepared(true); setSide(value); x.value = withTiming(-width, { duration: 210 }); }
   useEffect(() => {
     if (!visible || !focused) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      // 返回顺序：先退出放大，再退出清屏，最后才是原来的返回链。
+      if (pinchClear) {
+        if (clearZoomed) { setClearZoomed(false); setZoomReset(token => token + 1); }
+        else exitPinchClear();
+        return true;
+      }
       if (side !== 'feed') { closeSide(); return true; } return false;
     }); return () => subscription.remove();
-  }, [side, visible, focused]);
+  }, [side, visible, focused, pinchClear, clearZoomed, exitPinchClear]);
   const authorPan = usePanGesture({ enabled: side === 'author', activeOffsetX: [-10, 10], failOffsetY: [-14, 14],
     onUpdate: e => { 'worklet'; x.value = -width + Math.max(0, Math.min(width, e.translationX)); },
     onDeactivate: e => { 'worklet'; if (!e.canceled && swipeStep(e.translationX, e.velocityX, width) === -1) scheduleOnRN(closeSide); else x.value = withTiming(-width); },
@@ -229,7 +242,7 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const like = useCallback(() => { if (id && current.work) { if (!liked) setMark(id, 'liked', true); heart.value = 1; heart.value = withTiming(0, { duration: 750 }); } }, [id, current.work, liked, setMark, heart]);
   const changePhoto = useCallback((index: number) => { setPhotoPage({ id, index }); checkpoint(id, { kind: 'gallery', value: index }, true); }, [id, checkpoint]);
   const togglePause = useCallback(() => setPaused(value => !value), []);
-  const holdOptions = useCallback(() => setPanel('options'), []);
+  const holdOptions = useCallback(() => { exitPinchClear(); setPanel('options'); }, [exitPinchClear]);
   const next = useCallback(() => {
     if (!session || comments || panel || !playing || paused) return false;
     if (pinching || moving || pager.current?.isMoving?.()) { pendingAuto.current = id; return true; }
@@ -314,6 +327,7 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
         enabled={interactive} gallery={gallery} boostable={boostable} photo={photo} photos={current.photos} photoX={photoX} x={x} frames={frames}
         onCommit={commitPlayback} onWaitForFrame={waitForGestureFrame} onPhoto={changePhoto} onSide={setSide} onPrepare={setPrepared} onChannelSwipe={onChannel ? swipeChannel : undefined} onMotion={motion}
         onTap={togglePause} onLike={like} onHold={holdOptions} onBoost={setEdgeHeld} onBoostTarget={setBoostTarget} onBoostLock={toggleBoostLock} onPinch={setPinching}
+        clearActive={clearScreen} onClearEnter={() => { setClearZoomed(false); setPinchClear(true); }} onClearExit={exitPinchClear} zoomResetToken={zoomReset} onZoom={setClearZoomed} zoomPan={clearZoomed}
         renderMedia={(workId, active) => <Animated.View style={[styles.media, heightStyle]}><MediaSlot id={workId} current={active} retained={active && focused && visible} active={active && playing}
           preload={workId === nativeWarmId && canWarmVideo} preloadRequest={workId === requestedTarget ? requestedFrame?.request ?? 0 : 0} moving={moving}
           paused={mediaPaused} boosted={boosted} rate={preferences.rate} point={active ? session.point : null}
