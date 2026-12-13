@@ -9,6 +9,8 @@ export type WorkPagerProps = {
   ids: string[]; index: number; height: number; width: number; enabled: boolean; gallery: boolean; boostable: boolean;
   photo: number; photos: number; photoX: SharedValue<number>; x: SharedValue<number>;
   frames: SharedValue<Record<string, boolean>>;
+  clearActive: boolean; onClearEnter: () => void; onClearExit: () => void;
+  zoomResetToken: number; onZoom: (value: boolean) => void; zoomPan: boolean;
   onCommit: (index: number) => void; onPhoto: (index: number) => void; onSide: (side: 'author') => void; onPrepare: (value: boolean) => void;
   onWaitForFrame: (current: string, target: string, direction: -1 | 1) => void;
   onChannelSwipe?: (step: -1 | 1) => void;

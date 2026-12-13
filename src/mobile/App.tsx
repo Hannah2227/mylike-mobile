@@ -56,6 +56,8 @@ function Main({ navigation }: NativeStackScreenProps<Routes, 'Main'>) {
   const { preferences, ready, pick, importing, importVersion, store, initialTab } = useMobile(); const { counts } = store;
   const [tab, setTab] = useState<'home' | 'me'>(initialTab); const [channel, setChannel] = useState<HomeChannel>('recommendation'); const [overlay, setOverlay] = useState(false);
   const [temporaryClear, setTemporaryClear] = useState(false);
+  // 双指捏放带出来的清屏：也要让底部导航让位，画面才真的铺满。
+  const [pinchClear, setPinchClear] = useState(false);
   const [homeQueue, setHomeQueue] = useState<(PlaybackQueue & { launch: number }) | null>(null);
   const open = useCallback<OpenQueue>((session, scope, title) => navigation.push('Work', { session, scope, title }), [navigation]);
   const playOnHome = useCallback<OpenQueue>((session, scope, title) => {
@@ -78,19 +80,19 @@ function Main({ navigation }: NativeStackScreenProps<Routes, 'Main'>) {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { setTab('home'); return true; }); return () => subscription.remove();
   }, [focused, tab]);
   const clear = tab === 'home' && preferences.clear;
-  const footerVisible = tab === 'me' || !clear && !temporaryClear && !overlay;
+  const footerVisible = tab === 'me' || !clear && !temporaryClear && !pinchClear && !overlay;
   const footerHeight = feedFooterHeight(insets.bottom);
   const sessionKey = homeSessionKey(channel);
   const selectedQueue = homeQueue?.scope.source === channel ? homeQueue : null;
   const feedKey = selectedQueue ? `${sessionKey}:${selectedQueue.launch}` : channel === 'recommendation' ? `${sessionKey}:${importVersion}` : sessionKey;
   if (!ready) return <SafeAreaView style={ui.screen}><ActivityIndicator color="#fff" style={{ flex: 1 }} /></SafeAreaView>;
   return <View style={[ui.screen, { backgroundColor: tab === 'home' && !overlay ? '#000' : '#151723' }]}>
-    <StatusBar barStyle="light-content" hidden={(clear || temporaryClear) && focused && tab === 'home'} />
+    <StatusBar barStyle="light-content" hidden={(clear || temporaryClear || pinchClear) && focused && tab === 'home'} />
     <View collapsable={false} pointerEvents="box-none" style={styles.main}>
       <View style={[StyleSheet.absoluteFill, { display: tab === 'home' ? 'flex' : 'none' }]}><FeedScreen key={feedKey}
         channel={channel} initial={selectedQueue?.session} scope={selectedQueue?.scope} title={selectedQueue?.title}
         sessionKey={sessionKey} visible={tab === 'home'} onChannel={selectHomeChannel} onChoosePlaylist={() => setTab('me')}
-        bottomInset={clear ? 0 : footerHeight} onImport={() => void importList()} onOpen={open} onOverlay={setOverlay} onTemporaryClear={setTemporaryClear} /></View>
+        bottomInset={clear || pinchClear ? 0 : footerHeight} onImport={() => void importList()} onOpen={open} onOverlay={setOverlay} onTemporaryClear={setTemporaryClear} onClearScreen={setPinchClear} /></View>
       <SafeAreaView pointerEvents={tab === 'me' ? 'auto' : 'none'} accessibilityElementsHidden={tab !== 'me'} importantForAccessibility={tab === 'me' ? 'auto' : 'no-hide-descendants'} edges={['top','left','right']} style={[StyleSheet.absoluteFill, { bottom: footerHeight, opacity: tab === 'me' ? 1 : 0, zIndex: tab === 'me' ? 1 : -1 }]}><MeScreen visible={tab === 'me' && focused} onOpen={playOnHome} onImport={() => void importList()} onSearch={search} onMore={() => navigation.navigate('More')} /></SafeAreaView>
     </View>
     {footerVisible && <View style={[styles.footer, { position: 'absolute', bottom: 0, left: 0, right: 0, height: footerHeight, paddingBottom: Math.max(8, insets.bottom), paddingLeft: insets.left, paddingRight: insets.right }]}>
