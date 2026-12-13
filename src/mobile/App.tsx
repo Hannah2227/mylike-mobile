@@ -16,6 +16,8 @@ import { feedFooterHeight } from './layout';
 import { MoreScreen } from './MoreScreen';
 import { SwipeBack } from './SwipeBack';
 import { MeScreen } from './MeScreen';
+import { syncLibrary } from './sync-engine';
+import { readSyncSettings } from './sync-settings';
 
 type PlaybackQueue = { session: Session; scope: Scope; title: string };
 type Routes = { Main: undefined; Work: PlaybackQueue; Search: undefined; More: undefined; History: undefined; Settings: undefined };
@@ -24,8 +26,24 @@ const navigationTheme = { ...DarkTheme, colors: { ...DarkTheme.colors, backgroun
 const swipeOptions = { fullScreenGestureEnabled: true, gestureEnabled: true, fullScreenGestureShadowEnabled: false, animationMatchesGesture: true };
 export default function MobileApp() {
   return <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.background }}><SafeAreaProvider style={{ flex: 1, backgroundColor: colors.background }}><MobileProvider>
-    <RootNavigator />
+    <AutoSync /><RootNavigator />
   </MobileProvider></SafeAreaProvider></GestureHandlerRootView>;
+}
+// 启动后静默同步：只在开启自动同步、且能发现电脑时动作，失败不打扰。
+function AutoSync() {
+  const { store, changed } = useMobile();
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void (async () => {
+        const settings = await readSyncSettings();
+        if (!settings.enabled) return;
+        const result = await syncLibrary(store);
+        if (result.status === 'synced') changed();
+      })().catch(() => undefined);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [store]);
+  return null;
 }
 function RootNavigator() {
   const { epoch } = useMobile();
@@ -116,3 +134,4 @@ const styles = StyleSheet.create({
   selected: { color: '#fff', fontWeight: '700' },
   importButton: { width: 38, height: 30, borderWidth: 2.2, borderColor: '#fff', borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
 });
+

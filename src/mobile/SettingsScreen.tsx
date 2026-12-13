@@ -1,10 +1,12 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { cacheUsage, clearPlaybackCache, bytesLabel } from './cache';
+import { syncLibrary, scopeHint } from './sync-engine';
+import { syncScopes, writeSyncSettings, type SyncScope } from './sync-settings';
 import { useMobile } from './context';
 import type { MobileStore } from './store';
-import { PageHeader, ui } from './ui';
+import { Button, PageHeader, colors, ui } from './ui';
 
 type Usage = { overview: Awaited<ReturnType<MobileStore['accountOverview']>>; database: number; cache: ReturnType<typeof cacheUsage> };
 function Section({ title, children }: { title: string; children: ReactNode }) { return <View style={styles.section}><Text style={styles.sectionTitle}>{title}</Text><View style={styles.card}>{children}</View></View>; }
@@ -14,6 +16,15 @@ function Row({ title, detail, children, onPress, disabled = false, danger = fals
 }
 export function SettingsScreen({ onBack }: { onBack: () => void }) {
   const { clear, store, nickname, changed } = useMobile();
+  const [autoSync, setAutoSync] = useState(true);
+  const [scope, setScope] = useState<SyncScope>('likes');
+  function toggleAutoSync(value: boolean) { setAutoSync(value); void writeSyncSettings({ enabled: value }); }
+  function chooseScope(value: SyncScope) {
+    if (value === scope) return;
+    setScope(value);
+    void writeSyncSettings({ scope: value });
+  }
+  async function syncNow() { const result = await syncLibrary(store); changed(); if (result.status === 'offline') throw new Error('没找到同一 Wi-Fi 下的电脑，请确认电脑上的清单服务正在运行。'); if (result.status === 'error') throw new Error(result.detail); return result.detail; }
   const [busy, setBusy] = useState(false); const [inspecting, setInspecting] = useState(true); const [usage, setUsage] = useState<Usage | null>(null);
   const [error, setError] = useState(''); const [dataError, setDataError] = useState(''); const [notice, setNotice] = useState('');
   const alive = useRef(true); const operation = useRef(false); const generation = useRef(0);
@@ -40,6 +51,15 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
   }
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(''), 4000); return () => clearTimeout(timer); }, [notice]);
   return <View style={ui.screen}><PageHeader title="设置" back={onBack} /><ScrollView contentContainerStyle={styles.content}>
+    <Section title="清单同步">
+      <Row title="自动同步" detail="打开 App 时，在同一 Wi-Fi 下自动拉取电脑上的最新清单。">
+        <Switch accessibilityLabel="自动同步" value={autoSync} onValueChange={toggleAutoSync} trackColor={{ false: '#3b3e4a', true: colors.accent }} thumbColor="#ffffff" ios_backgroundColor="#3b3e4a" />
+      </Row>
+      <View style={styles.syncAction}><Button title={busy ? '同步中…' : '立即同步'} disabled={busy} onPress={() => { void action(syncNow); }} /></View>
+      <Row title="同步内容" detail={scopeHint(scope)} />
+      <View style={styles.scope}>{syncScopes.map(item => <Button key={item.key} title={item.label} selected={scope === item.key} disabled={busy} onPress={() => chooseScope(item.key)} />)}</View>
+      <View style={{ height: 10 }} />
+    </Section>
     <Section title={`当前账号 · ${nickname}`}>
       {usage ? <View style={styles.summary}><Text style={ui.text}>已导入 {usage.overview.all} · 喜欢 {usage.overview.likes} · 收藏 {usage.overview.favorites}</Text><Text style={ui.muted}>收藏夹 {usage.overview.folders} · 观看记录 {usage.overview.history} · 搜索记录 {usage.overview.searches}</Text></View> : inspecting ? <ActivityIndicator color="#aaa" style={{ padding: 18 }} /> : <View style={styles.summary}><Text style={ui.muted}>账号统计暂不可用，请重新检查数据占用。</Text></View>}
       <Row title="数据库占用" detail="估算值，不含其他账号、系统图片缓存与播放器缓冲。"><Text style={ui.muted}>{usage ? bytesLabel(usage.database) : '—'}</Text></Row>
@@ -53,4 +73,6 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
     {!!(busy || notice || error || dataError) && <View pointerEvents="none" style={styles.feedback}><Text accessibilityLiveRegion="polite" style={[styles.notice, !!(error || dataError) && { color: '#ffc0cc' }]}>{busy ? '处理中…' : error || dataError || notice}</Text></View>}
   </View>;
 }
-const styles = StyleSheet.create({ feedback: { position: 'absolute', bottom: 12, left: 16, right: 16, padding: 14, backgroundColor: '#383c49', borderRadius: 10, zIndex: 5 }, content: { padding: 16, gap: 24, paddingBottom: 36 }, section: { gap: 10 }, sectionTitle: { color: '#a9acb6', fontSize: 13, marginLeft: 4 }, card: { borderRadius: 12, backgroundColor: '#20232d', overflow: 'hidden' }, row: { minHeight: 54, paddingHorizontal: 16, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', gap: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#ffffff08' }, rowTitle: { color: '#f0f0f3', fontSize: 15 }, summary: { padding: 16, gap: 8 }, notice: { color: '#b7d7c1', lineHeight: 21, fontSize: 13, textAlign: 'center' } });
+const styles = StyleSheet.create({ feedback: { position: 'absolute', bottom: 12, left: 16, right: 16, padding: 14, backgroundColor: '#383c49', borderRadius: 10, zIndex: 5 }, content: { padding: 16, gap: 24, paddingBottom: 36 }, section: { gap: 10 }, sectionTitle: { color: '#a9acb6', fontSize: 13, marginLeft: 4 }, card: { borderRadius: 12, backgroundColor: '#20232d', overflow: 'hidden' }, row: { minHeight: 54, paddingHorizontal: 16, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', gap: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#ffffff08' }, rowTitle: { color: '#f0f0f3', fontSize: 15 }, summary: { padding: 16, gap: 8 }, notice: { color: '#b7d7c1', lineHeight: 21, fontSize: 13, textAlign: 'center' }, syncAction: { paddingHorizontal: 16, paddingBottom: 14 }, scope: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, paddingBottom: 6 } });
+
+

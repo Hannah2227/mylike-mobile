@@ -1,4 +1,4 @@
-import { allowedCover, type LibraryImport } from '../library-format.ts';
+import { allowedCover, type LibraryImport, type LibrarySource } from '../library-format.ts';
 import { effectiveLike, effectiveSave, folderSelect, mobileSchema, parseSession, queueQuery, workFrom, workSelect, whereScope, type Point, type Scope, type Session, type Work } from './model.ts';
 import * as local from './local-data.ts';
 import type { QueryDb, Continuation, SaveUndo } from './local-data.ts';
@@ -7,8 +7,8 @@ function queries(db: Pick<SQLiteDatabase, 'runAsync' | 'getFirstAsync' | 'getAll
   return { runAsync: (sql, values = []) => db.runAsync(sql, values), getFirstAsync: <T>(sql: string, values: (string | number | null)[] = []) => db.getFirstAsync<T>(sql, values), getAllAsync: <T>(sql: string, values: (string | number | null)[] = []) => db.getAllAsync<T>(sql, values) };
 }
 
-export type StoreDependencies = { open: () => Promise<SQLiteDatabase>; mergeLibrary: (library: LibraryImport, db: SQLiteDatabase) => Promise<void>; countDuplicates: (library: LibraryImport, db: SQLiteDatabase) => Promise<number> };
-export function createStore({ open, mergeLibrary, countDuplicates }: StoreDependencies) {
+export type StoreDependencies = { open: () => Promise<SQLiteDatabase>; mergeLibrary: (library: LibraryImport, db: SQLiteDatabase) => Promise<void>; mirrorLibrary: (library: LibraryImport, db: SQLiteDatabase) => Promise<void>; clearSource: (source: LibrarySource, db: SQLiteDatabase) => Promise<void>; countDuplicates: (library: LibraryImport, db: SQLiteDatabase) => Promise<number> };
+export function createStore({ open, mergeLibrary, mirrorLibrary, clearSource, countDuplicates }: StoreDependencies) {
   let ready: ReturnType<typeof open> | undefined;
   let pendingWrites = Promise.resolve();
   let coverRevision = 0;
@@ -123,8 +123,11 @@ export function createStore({ open, mergeLibrary, countDuplicates }: StoreDepend
     return { years: [...years].map(([year, months]) => ({ year, months })), unknown: rows.some(row => row.value === null) };
   }
 
+  function mirrorCollection(library: LibraryImport) { return write(async () => mirrorLibrary(library, await database())); }
+  function clearCollection(source: LibrarySource) { return write(async () => clearSource(source, await database())); }
   async function duplicateCount(library: LibraryImport) { await pendingWrites; return countDuplicates(library, await database()); }
-  return { database, importCollection, duplicateCount, page, queueIds, work, updateCover, subscribeCovers, coverRevision: () => coverRevision, mark, undoSaved, folders, groups, createFolder, editFolder, assignGroups, resetLocal, searches, addSearch, removeSearch, visit, updateWatchPoint, continuation, history, historyIds, removeHistory, databaseBytes, accountOverview, clearLibrary, counts, readState, writeState, readBookmark, writeBookmarkQueue, writeBookmarkPoint, dates };
+  return { database, importCollection, mirrorCollection, clearCollection, duplicateCount, page, queueIds, work, updateCover, subscribeCovers, coverRevision: () => coverRevision, mark, undoSaved, folders, groups, createFolder, editFolder, assignGroups, resetLocal, searches, addSearch, removeSearch, visit, updateWatchPoint, continuation, history, historyIds, removeHistory, databaseBytes, accountOverview, clearLibrary, counts, readState, writeState, readBookmark, writeBookmarkQueue, writeBookmarkPoint, dates };
 }
 export type MobileStore = ReturnType<typeof createStore>;
 export type HistoryWork = Work & { watchedAt: number; pointKind: string | null; pointValue: number | null };
+
