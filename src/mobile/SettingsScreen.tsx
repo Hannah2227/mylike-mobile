@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { cacheUsage, clearPlaybackCache, bytesLabel } from './cache';
 import { useMobile } from './context';
 import type { MobileStore } from './store';
@@ -13,7 +13,7 @@ function Row({ title, detail, children, onPress, disabled = false, danger = fals
   return onPress ? <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.row, disabled && { opacity: 0.5 }]}>{content}</Pressable> : <View style={styles.row}>{content}</View>;
 }
 export function SettingsScreen({ onBack }: { onBack: () => void }) {
-  const { clear, store, nickname, changed } = useMobile();
+  const { clear, store, nickname, changed, preferences, setPreferences } = useMobile();
   const [busy, setBusy] = useState(false); const [inspecting, setInspecting] = useState(true); const [usage, setUsage] = useState<Usage | null>(null);
   const [error, setError] = useState(''); const [dataError, setDataError] = useState(''); const [notice, setNotice] = useState('');
   const alive = useRef(true); const operation = useRef(false); const generation = useRef(0);
@@ -49,8 +49,14 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
       <Row title="清理缓存" detail="所有账号共用的临时缓存；保留内容、标记和进度。" disabled={busy} onPress={() => { void action(async () => { const result = clearPlaybackCache(); return result.failed ? `缓存已清理；${result.failed} 个临时文件暂不可删除，可稍后重试。` : '缓存已清理'; }); }}><Text style={ui.muted}>{usage ? bytesLabel(usage.cache.bytes) : '—'}</Text></Row>
       {!!dataError && <Row title={inspecting ? '正在读取…' : '重新检查数据占用'} disabled={busy || inspecting} onPress={() => { void inspect(); }} />}
     </Section>
+    <Section title="播放">
+      <Row title="移动预热" detail="开启时 Wi-Fi 和移动网络都会提前准备相邻作品，滑动不用等；关闭时只在 Wi-Fi 下预热，移动网络按需加载、不额外耗流量。">
+        <Switch accessibilityLabel="移动预热" value={preferences.warm} onValueChange={value => { void setPreferences({ warm: value }); }} trackColor={{ false: '#3a3d44', true: '#fc2f56' }} />
+      </Row>
+    </Section>
   </ScrollView>
     {!!(busy || notice || error || dataError) && <View pointerEvents="none" style={styles.feedback}><Text accessibilityLiveRegion="polite" style={[styles.notice, !!(error || dataError) && { color: '#ffc0cc' }]}>{busy ? '处理中…' : error || dataError || notice}</Text></View>}
   </View>;
 }
 const styles = StyleSheet.create({ feedback: { position: 'absolute', bottom: 12, left: 16, right: 16, padding: 14, backgroundColor: '#383c49', borderRadius: 10, zIndex: 5 }, content: { padding: 16, gap: 24, paddingBottom: 36 }, section: { gap: 10 }, sectionTitle: { color: '#a9acb6', fontSize: 13, marginLeft: 4 }, card: { borderRadius: 12, backgroundColor: '#20232d', overflow: 'hidden' }, row: { minHeight: 54, paddingHorizontal: 16, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', gap: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#ffffff08' }, rowTitle: { color: '#f0f0f3', fontSize: 15 }, summary: { padding: 16, gap: 8 }, notice: { color: '#b7d7c1', lineHeight: 21, fontSize: 13, textAlign: 'center' } });
+

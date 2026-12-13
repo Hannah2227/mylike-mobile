@@ -67,7 +67,7 @@ export function CommentSheet({ workId, height, onClose, onClosing, closeRequest 
   return <Animated.View accessibilityViewIsModal style={[styles.sheet, { height }, style]}>
     <GestureDetector gesture={pan}><View style={styles.header}><View style={styles.grip} /><Text style={styles.title}>评论预览{current ? ` · ${current.items.length} 条` : ''}</Text><Pressable accessibilityLabel="关闭评论" onPress={close} hitSlop={15} style={styles.close}><Text style={styles.closeText}>×</Text></Pressable></View></GestureDetector>
     <View style={styles.notice}><Text style={styles.noticeText}>游客有限预览 · 暂不支持完整分页和回复</Text><Pressable accessibilityRole="button" accessibilityLabel="刷新评论预览" disabled={refreshing} onPress={retry} hitSlop={8}><Text style={styles.retry}>{refreshing ? '读取中' : '刷新'}</Text></Pressable></View>
-    {!current && refreshing && <ActivityIndicator color="#888" style={styles.loading} />}
+    {!current && refreshing && <ActivityIndicator color="#9A9DA5" style={styles.loading} />}
     {!!error && <Pressable onPress={retry} style={styles.error}><Text style={styles.meta}>{error}</Text><Text style={styles.retry}>点按重试</Text></Pressable>}
     {current && <GestureDetector gesture={listGesture}><Animated.FlatList data={current.items} keyExtractor={item => item.id} contentContainerStyle={[styles.list, { paddingBottom: Math.max(16, insets.bottom) }]} style={{ flex: 1 }}
       initialNumToRender={10} maxToRenderPerBatch={8} windowSize={5} scrollEnabled={!dragging} onScroll={scroll} scrollEventThrottle={16} bounces={false} overScrollMode="never"
@@ -77,12 +77,12 @@ export function CommentSheet({ workId, height, onClose, onClosing, closeRequest 
   </Animated.View>;
 }
 const styles = StyleSheet.create({
-  sheet: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: '#fff', borderTopLeftRadius: 16, borderTopRightRadius: 16, overflow: 'hidden' },
-  header: { height: 56, alignItems: 'center', justifyContent: 'center' }, grip: { width: 32, height: 3, borderRadius: 2, backgroundColor: '#ddd', position: 'absolute', top: 8 },
-  title: { color: '#161823', fontWeight: '600', fontSize: 14 }, close: { position: 'absolute', right: 20, top: 14 }, closeText: { color: '#222', fontSize: 25 },
-  notice: { backgroundColor: '#fff7e7', paddingHorizontal: 14, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 10 }, noticeText: { color: '#8b651c', fontSize: 11, flex: 1 },
+  sheet: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: '#161823', borderTopLeftRadius: 16, borderTopRightRadius: 16, overflow: 'hidden' },
+  header: { height: 56, alignItems: 'center', justifyContent: 'center' }, grip: { width: 32, height: 3, borderRadius: 2, backgroundColor: '#3A3D45', position: 'absolute', top: 8 },
+  title: { color: '#F1F1F3', fontWeight: '600', fontSize: 14 }, close: { position: 'absolute', right: 20, top: 14 }, closeText: { color: '#D6D7DB', fontSize: 25 },
+  notice: { backgroundColor: '#26231B', paddingHorizontal: 14, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 10 }, noticeText: { color: '#C9A96A', fontSize: 11, flex: 1 },
   list: { padding: 16 }, loading: { padding: 28 }, error: { padding: 16, gap: 9, alignItems: 'center' },
-  row: { flexDirection: 'row', gap: 11, marginBottom: 25 }, avatar: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#eee' }, body: { flex: 1, gap: 6 },
-  name: { color: '#777', fontSize: 12 }, text: { color: '#161823', fontSize: 15, lineHeight: 22 }, meta: { color: '#888', fontSize: 11 }, reply: { color: '#777', fontSize: 12 }, likes: { color: '#999', fontSize: 11, paddingTop: 2, maxWidth: 58 },
-  footer: { color: '#999', textAlign: 'center', fontSize: 12, padding: 12 }, retry: { color: '#fc2f56', fontSize: 12 },
+  row: { flexDirection: 'row', gap: 11, marginBottom: 25 }, avatar: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#2A2D35' }, body: { flex: 1, gap: 6 },
+  name: { color: '#9A9DA5', fontSize: 12 }, text: { color: '#EDEDEF', fontSize: 15, lineHeight: 22 }, meta: { color: '#7C7F87', fontSize: 11 }, reply: { color: '#9A9DA5', fontSize: 12 }, likes: { color: '#8A8D95', fontSize: 11, paddingTop: 2, maxWidth: 58 },
+  footer: { color: '#7C7F87', textAlign: 'center', fontSize: 12, padding: 12 }, retry: { color: '#fc2f56', fontSize: 12 },
 });

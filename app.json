@@ -5,14 +5,21 @@
     "version": "1.0.3",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
     "platforms": ["ios", "android"],
     "ios": {
       "bundleIdentifier": "com.mylike.replay",
-      "buildNumber": "4"
+      "buildNumber": "4",
+      "icon": "./assets/icon.png"
     },
     "android": {
       "package": "com.mylike.replay",
-      "versionCode": 4
+      "versionCode": 4,
+      "icon": "./assets/icon.png",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#31222B"
+      }
     }
   }
 }
