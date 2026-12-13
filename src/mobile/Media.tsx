@@ -15,8 +15,8 @@ import { createEarlyStallProbe, createFrameProbe } from './frame-metrics';
 
 export type MediaControl = { id: string; retry: () => void; seek: ((seconds: number) => void) | null; silence?: () => void };
 export type MediaInfo = { id: string; work: Work | null; data: MediaResult | null; error: string; unavailable?: boolean; photos: number; hasLive: boolean; musicUnavailable: boolean; livePhase: 'none' | 'loading' | 'ready' | 'failed' };
-export const MediaSlot = memo(function MediaSlot({ id, current, active, preload, preloadRequest, moving, retained, paused, boosted, rate, point, photo, photoX, width, height, allowZoom, revision, control, videoPlayback, onInfo, onTime, onReady, onVisual, onBufferReady, onEnd, onPause }: {
-  id: string; current: boolean; active: boolean; preload: boolean; preloadRequest: number; moving: boolean; retained: boolean; paused: boolean; boosted: boolean; rate: number;
+export const MediaSlot = memo(function MediaSlot({ id, current, active, preload, preloadRequest, retained, paused, boosted, rate, point, photo, photoX, width, height, allowZoom, revision, control, videoPlayback, onInfo, onTime, onReady, onVisual, onBufferReady, onEnd, onPause }: {
+  id: string; current: boolean; active: boolean; preload: boolean; preloadRequest: number; retained: boolean; paused: boolean; boosted: boolean; rate: number;
   point: Point | null; photo: number; photoX: SharedValue<number>; width: number; height: number; allowZoom: boolean; revision: number; control: RefObject<MediaControl | null>; videoPlayback: FeedPlayback;
   onInfo: (info: MediaInfo) => void; onTime: (id: string, seconds: number, duration: number, force: boolean) => void;
   onReady: (id: string) => void; onVisual: (id: string, ready: boolean) => void; onBufferReady: (id: string) => void; onEnd: () => boolean; onPause: () => void;
@@ -30,19 +30,18 @@ export const MediaSlot = memo(function MediaSlot({ id, current, active, preload,
   const preloadFailed = useRef(false);
   const stopMusic = useRef<(() => void) | null>(null); const stopClip = useRef<(() => void) | null>(null);
   const needed = active || retained || preload;
-  const preparedVideo = useRef(false);
   useEffect(() => { let mounted = true; void readWork(id).then(value => { if (mounted) setWork(value); }).catch(() => { if (mounted) setWork(null); }); return () => { mounted = false; }; }, [id, revision, attempt]);
   useEffect(() => {
     if (!needed || data) return;
     const abort = new AbortController(); setError(null);
-    void loadPlaybackMedia(id, abort.signal).then(value => { if (!abort.signal.aborted) setData(value); })
+    void loadPlaybackMedia(id, abort.signal, store).then(value => { if (!abort.signal.aborted) setData(value); })
       .catch(failure => {
         if (abort.signal.aborted) return;
         preloadFailed.current = !currentRole.current;
         setError({ message: failure instanceof Error ? failure.message : '无法取得作品详情。', unavailable: failure instanceof MediaUnavailableError });
       });
     return () => abort.abort();
-  }, [id, needed, data, attempt]);
+  }, [id, needed, data, attempt, store]);
   useEffect(() => { if (data) rememberMediaCover(data, store.updateCover); }, [data, store]);
   useLayoutEffect(() => { setLiveFailed(false); setLivePhase('none'); }, [photo]);
   const retry = useCallback(() => { stopMusic.current?.(); stopClip.current?.(); forgetMedia(id); setData(null); setError(null); setCandidate(0); setMusicUnavailable(false); setLiveFailed(false); setAttempt(n => n + 1); }, [id]);
@@ -66,8 +65,8 @@ export const MediaSlot = memo(function MediaSlot({ id, current, active, preload,
     if (preloadRequest && preload && !current && failure) retry();
   }, [preloadRequest, preload, current, failure, retry]);
   useEffect(() => { if (current && active && preloadFailed.current && failure) { preloadFailed.current = false; setError(null); setCandidate(0); setAttempt(value => value + 1); } }, [current, active, failure]);
-  const keepVideo = Boolean(uri) && (active || retained || preload && (!moving || preparedVideo.current));
-  useLayoutEffect(() => { preparedVideo.current = keepVideo; }, [keepVideo]);
+  // 邻页一旦被允许预热就把播放器挂上：让它自己准备首帧，滑过去时不用再等解码。
+  const keepVideo = Boolean(uri) && (active || retained || preload);
   const visual = useMemo(() => ({}), [album, uri, keepVideo]);
   const [rendered, setRendered] = useState<object | null>(null);
   const hasFrame = rendered === visual;
