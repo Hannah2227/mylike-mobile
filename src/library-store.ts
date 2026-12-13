@@ -1,4 +1,4 @@
-import { librarySchema, duplicateCount as countImportedDuplicates, mergeLibrary as mergeImportedLibrary } from './library-data';
+import { librarySchema, duplicateCount as countImportedDuplicates, mergeLibrary as mergeImportedLibrary, mirrorLibrary as mirrorImportedLibrary, clearSource as clearImportedSource } from './library-data';
 import { openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
 import type { LibraryFilter, LibraryFolder, LibraryImport, LibrarySource, LibraryWork } from './library-format';
 import { publicationBounds, type PublicationPeriod } from './library-period';
@@ -42,6 +42,12 @@ export function openLibrary(name = 'mylike-mobile.db'): Promise<SQLiteDatabase> 
   openings.set(name, opening); return opening;
 }
 
+export async function mirrorLibrary(file: LibraryImport, db?: SQLiteDatabase): Promise<void> {
+  return mirrorImportedLibrary(file, db ?? await openLibrary());
+}
+export async function clearSource(source: LibrarySource, db?: SQLiteDatabase): Promise<void> {
+  return clearImportedSource(source, db ?? await openLibrary());
+}
 export async function duplicateCount(file: LibraryImport, db?: SQLiteDatabase): Promise<number> {
   return countImportedDuplicates(file, db ?? await openLibrary());
 }
@@ -179,3 +185,4 @@ export async function writeReviewPoint(workId: string, point: ReviewPoint) {
   await db.runAsync('UPDATE review_bookmark SET point_kind=?,point_value=? WHERE singleton=1 AND work_id=?',
     point.kind, point.value, workId);
 }
+

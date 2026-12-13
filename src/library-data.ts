@@ -55,6 +55,50 @@ export async function duplicateCount(file: LibraryImport, db: SQLiteDatabase): P
   return count;
 }
 
+// 以电脑清单为准的镜像导入：先合并内容，再删掉清单里已经没有的关系。
+// 只删关系不动作品行，播放进度、观看记录仍按作品 id 保留。
+export async function mirrorLibrary(file: LibraryImport, db: SQLiteDatabase): Promise<void> {
+  await mergeLibrary(file, db);
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    await txn.execAsync('CREATE TEMP TABLE IF NOT EXISTS sync_ids (id TEXT PRIMARY KEY)');
+    await txn.runAsync('DELETE FROM sync_ids');
+    for (let offset = 0; offset < file.works.length; offset += 400) {
+      const ids = file.works.slice(offset, offset + 400).map(({ id }) => id);
+      await txn.runAsync(`INSERT OR IGNORE INTO sync_ids (id) VALUES ${ids.map(() => '(?)').join(',')}`, ids);
+    }
+    await txn.runAsync('DELETE FROM library_memberships WHERE source = ? AND work_id NOT IN (SELECT id FROM sync_ids)', file.source);
+    await txn.runAsync('DELETE FROM sync_ids');
+
+    const folderIds = file.folders.map(({ id }) => id);
+    if (folderIds.length === 0) {
+      await txn.runAsync('DELETE FROM library_folder_works');
+      await txn.runAsync('DELETE FROM library_folders');
+      return;
+    }
+    await txn.runAsync(`DELETE FROM library_folders WHERE id NOT IN (${folderIds.map(() => '?').join(',')})`, folderIds);
+    await txn.runAsync(`DELETE FROM library_folder_works WHERE folder_id NOT IN (${folderIds.map(() => '?').join(',')})`, folderIds);
+    for (const folder of file.folders) {
+      await txn.runAsync('DELETE FROM sync_ids');
+      for (let offset = 0; offset < folder.workIds.length; offset += 400) {
+        const ids = folder.workIds.slice(offset, offset + 400);
+        await txn.runAsync(`INSERT OR IGNORE INTO sync_ids (id) VALUES ${ids.map(() => '(?)').join(',')}`, ids);
+      }
+      await txn.runAsync('DELETE FROM library_folder_works WHERE folder_id = ? AND work_id NOT IN (SELECT id FROM sync_ids)', folder.id);
+    }
+    await txn.runAsync('DELETE FROM sync_ids');
+  });
+}
+
+export async function clearSource(source: string, db: SQLiteDatabase): Promise<void> {
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    await txn.runAsync('DELETE FROM library_memberships WHERE source = ?', source);
+    if (source === 'douyin.favorites') {
+      await txn.runAsync('DELETE FROM library_folder_works');
+      await txn.runAsync('DELETE FROM library_folders');
+    }
+  });
+}
+
 export async function mergeLibrary(file: LibraryImport, db: SQLiteDatabase): Promise<void> {
 
   await db.withExclusiveTransactionAsync(async (txn) => {
