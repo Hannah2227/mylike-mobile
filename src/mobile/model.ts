@@ -29,6 +29,7 @@ export const mobileSchema = `
   CREATE TABLE IF NOT EXISTS mobile_history (work_id TEXT PRIMARY KEY NOT NULL,watched_at INTEGER NOT NULL,point_kind TEXT,point_value REAL);
   CREATE INDEX IF NOT EXISTS mobile_recent ON mobile_history(watched_at DESC,work_id DESC);
   CREATE TABLE IF NOT EXISTS mobile_searches (term TEXT PRIMARY KEY NOT NULL,used_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS mobile_media_cache (work_id TEXT PRIMARY KEY NOT NULL,payload TEXT NOT NULL,expires_at INTEGER NOT NULL);
 `;
 const imported = (source: string) => `EXISTS(SELECT 1 FROM library_memberships b WHERE b.work_id=w.id AND b.source='${source}')`;
 export const effectiveLike = `COALESCE(m.liked,${imported('likes')})`;
