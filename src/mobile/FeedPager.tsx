@@ -261,6 +261,8 @@ function FeedPage({ workId, position, active, touch, config }: {
 export const FeedPager = forwardRef<PagerHandle, WorkPagerProps>(function FeedPager(config, ref) {
   const renderPage = useCallback((workId: string, position: number, active: boolean, touch: PageTouch) =>
     <FeedPage workId={workId} position={position} active={active} touch={touch} config={config} />, [config]);
-  return <SlidingWorkPager ref={ref} ids={config.ids} index={config.index} width={config.width} height={config.height} enabled={config.enabled} frames={config.frames}
+  return <SlidingWorkPager ref={ref} ids={config.ids} index={config.index} width={config.width} height={config.height} enabled={config.enabled}
     onCommit={config.onCommit} onWaitForFrame={config.onWaitForFrame} onMotion={config.onMotion} renderPage={renderPage} />;
 });
+
+

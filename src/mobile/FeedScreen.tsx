@@ -75,7 +75,6 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const pageIndex = swipeQueue.fromId?.get(id) ?? session?.index ?? 0;
   const playbackWindow = useRef(swipeQueue); playbackWindow.current = swipeQueue;
   const visualFrames = useRef<Record<string, boolean>>({});
-  const frames = useSharedValue<Record<string, boolean>>({});
   const [frameState, setFrameState] = useState<Record<string, boolean>>({});
   const [frameRequest, setFrameRequest] = useState<{ from: string; target: string; direction: -1 | 1; request: number; auto: boolean } | null>(null);
   const requestNumber = useRef(0);
@@ -92,8 +91,8 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
     if (!mounted.current || Boolean(visualFrames.current[workId]) === shown) return;
     const next = { ...visualFrames.current };
     if (shown) next[workId] = true; else delete next[workId];
-    visualFrames.current = next; frames.value = next; setFrameState(next);
-  }, [frames]);
+    visualFrames.current = next; setFrameState(next);
+  }, []);
   const playbackStateId = useRef(id);
   const [side, setSide] = useState<Side>('feed'); const [prepared, setPrepared] = useState(false);
   const [info, setInfo] = useState<MediaInfo>(emptyInfo); const [paused, setPaused] = useState(false); const [edgeHeld, setEdgeHeld] = useState(false); const [seeking, setSeeking] = useState(false); const [pinching, setPinching] = useState(false);
@@ -134,14 +133,6 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const mediaPaused = playbackStateId.current === id && paused && !(edgeHeld && boostable);
   const chromeHidden = clearScreen || edgeHeld;
   const playing = focused && visible && foreground && height > 0 && side === 'feed' && !importing && !loading && panel === null && !groupId;
-  const needsFrame = playing && Boolean(id) && !frameState[id] && !current.error;
-  const [waitingId, setWaitingId] = useState('');
-  useEffect(() => {
-    setWaitingId('');
-    if (!needsFrame) return;
-    const timeout = setTimeout(() => setWaitingId(id), 350);
-    return () => clearTimeout(timeout);
-  }, [needsFrame, id]);
   const interactive = playing && !comments && !seeking;
   const videoRate = boosted ? 2 : preferences.rate;
   const wantsVideo = playing && !mediaPaused && !seeking;
@@ -150,14 +141,13 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   }, [videoPlayback, id, wantsVideo, videoRate, preferences.auto, version]);
   useLayoutEffect(() => () => videoPlayback.select(null), [videoPlayback]);
   boostActive.current = interactive && !pinching;
-  const canPrefetch = playing && readyId === id;
+  // 取链要比首帧早：当前页详情一到就开始预热相邻作品，别等画面出来才排队。
+  const canPrefetch = playing && Boolean(current.data) && !current.error;
   const nextId = swipeQueue.ids[pageIndex + 1]; const previousId = swipeQueue.ids[pageIndex - 1];
   const requestedFrame = frameRequest?.from === id ? frameRequest : null;
   const requestedTarget = requestedFrame?.direction === 1 ? nextId : requestedFrame ? previousId : undefined;
   const nativeWarmId = requestedTarget ?? nextId ?? previousId;
-  const canWarmVideo = playing && (Boolean(requestedTarget) || canPrefetch && (gallery || Boolean(current.error) || bufferReadyId === id));
-  const waitingForNeighbor = playing && requestedTarget && !frameState[requestedTarget];
-  const neighborError = requestedTarget && previews[requestedTarget]?.error;
+  const canWarmVideo = playing && Boolean(current.data) && !current.error;
   const attemptedSkip = requestedFrame !== null && skipped.has(requestedFrame.target);
   const noPlayableNeighbor = playing && attemptedSkip && !requestedTarget;
   usePrefetch(swipeQueue.ids, pageIndex, interactive && !pinching && canPrefetch);
@@ -324,12 +314,12 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
     {focused && visible && <StatusBar barStyle="light-content" hidden={chromeHidden} />}
     <Animated.View style={[StyleSheet.absoluteFill, styles.feed, feedStyle]}>
       {session?.ids.length ? playbackHeight > 0 ? <FeedPager key={version} ref={pager} ids={swipeQueue.ids} index={pageIndex} width={width} height={playbackHeight}
-        enabled={interactive} gallery={gallery} boostable={boostable} photo={photo} photos={current.photos} photoX={photoX} x={x} frames={frames}
+        enabled={interactive} gallery={gallery} boostable={boostable} photo={photo} photos={current.photos} photoX={photoX} x={x}
         onCommit={commitPlayback} onWaitForFrame={waitForGestureFrame} onPhoto={changePhoto} onSide={setSide} onPrepare={setPrepared} onChannelSwipe={onChannel ? swipeChannel : undefined} onMotion={motion}
         onTap={togglePause} onLike={like} onHold={holdOptions} onBoost={setEdgeHeld} onBoostTarget={setBoostTarget} onBoostLock={toggleBoostLock} onPinch={setPinching}
         clearActive={clearScreen} onClearEnter={() => { setClearZoomed(false); setPinchClear(true); }} onClearExit={exitPinchClear} zoomResetToken={zoomReset} onZoom={setClearZoomed} zoomPan={clearZoomed}
         renderMedia={(workId, active) => <Animated.View style={[styles.media, heightStyle]}><MediaSlot id={workId} current={active} retained={active && focused && visible} active={active && playing}
-          preload={workId === nativeWarmId && canWarmVideo} preloadRequest={workId === requestedTarget ? requestedFrame?.request ?? 0 : 0} moving={moving}
+          preload={workId === nativeWarmId && canWarmVideo} preloadRequest={workId === requestedTarget ? requestedFrame?.request ?? 0 : 0}
           paused={mediaPaused} boosted={boosted} rate={preferences.rate} point={active ? session.point : null}
           photo={active ? photo : 0} photoX={photoX} width={width} height={mediaTargetHeight} allowZoom={allowZoom} revision={revision} control={control} videoPlayback={videoPlayback} onInfo={receiveInfo} onTime={receiveTime} onReady={ready} onVisual={reportFrame} onBufferReady={bufferReady} onEnd={next} onPause={pause} /></Animated.View>}
         renderChrome={renderChrome} /> : <View style={styles.empty}><ActivityIndicator color="#fff" /></View> : <GestureDetector gesture={emptyPan}><View collapsable={false} style={styles.empty}>
@@ -346,9 +336,8 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
             {preferences.clear && <Button title="退出清屏" onPress={() => setPreferences({ clear: false })} />}
           </>}
         </View></GestureDetector>}
-      {needsFrame && waitingId === id && <View pointerEvents="none" style={{ position: 'absolute', alignSelf: 'center', top: mediaTargetHeight * 0.48 }}><ActivityIndicator color="#fff" /></View>}
-      {(waitingForNeighbor || noPlayableNeighbor) && <View pointerEvents="none" style={[styles.neighborWait, { bottom: chrome.bottom + 12 }]}>
-        {!neighborError && !noPlayableNeighbor && <ActivityIndicator size="small" color="#fff" />}<Text style={styles.neighborWaitText}>{noPlayableNeighbor ? '这个方向没有可播放的作品' : neighborError ? '暂时无法加载，滑动重试' : '正在加载相邻作品'}</Text>
+      {noPlayableNeighbor && <View pointerEvents="none" style={[styles.neighborWait, { bottom: chrome.bottom + 12 }]}>
+        <Text style={styles.neighborWaitText}>这个方向没有可播放的作品</Text>
       </View>}
       {!comments && !chromeHidden && <View pointerEvents="box-none" style={[styles.header, { top: chrome.top, left: Math.max(5, insets.left), right: Math.max(5, insets.right) }]}>
         {onBack ? <IconButton name="chevron-back" size={22} color="#ffffffb3" label="返回内容库" onPress={onBack} /> : <View style={ui.icon} />}
@@ -409,3 +398,4 @@ const styles = StyleSheet.create({
   authorHeader: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   options: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, panelHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, queueItem: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 12, marginBottom: 3, borderRadius: 5 },
 });
+

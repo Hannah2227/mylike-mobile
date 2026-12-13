@@ -11,16 +11,16 @@ test('the window contains only previous/current/next, including queue boundaries
 test('skips consecutive unavailable works and slides one page to the next ready work', () => {
   const player = slidingPlayerHarness(2, 7);
   const original = player.props.ids.slice() as string[];
-  player.props.frames.value = { 'work-2': true };
-  player.activate(-150); player.up(-150, -950); player.advance(64); player.sync();
-  deepEqual(player.waits, [['work-2', 'work-3']]); deepEqual(player.commits, []);
+  player.activate(-150); player.up(-150, -950);
+  deepEqual(player.commits, []); // 动画没跑完不提交
+  player.advance(64); player.sync();
+  deepEqual(player.commits, [3]); deepEqual(player.waits, [['work-2', 'work-3']]);
 
   const view = buildPlaybackWindow(original, new Set(['work-3', 'work-4']));
   player.render({ ids: view.ids, index: view.fromId?.get('work-2') }); player.sync();
   equal(player.translation('work-2'), 0); equal(player.translation('work-5'), 800);
-  player.props.frames.value = { 'work-2': true, 'work-5': true };
   equal(player.ref.current.go(3), true); player.flushUI(); player.advance(64); player.sync();
-  deepEqual(player.commits.map(page => view.toQueue?.[page]), [5]);
+  deepEqual(player.commits.slice(1).map(page => view.toQueue?.[page]), [5]);
   equal(player.translation('work-5'), 0);
   deepEqual(original, ['work-0', 'work-1', 'work-2', 'work-3', 'work-4', 'work-5', 'work-6']);
 });
@@ -34,40 +34,28 @@ test('skipping works behind the current page keeps the current page centered', (
   equal(player.translation('work-1'), 0); deepEqual(player.commits.map(page => view.toQueue?.[page]), [1]);
 });
 
-test('a cold neighbor cannot displace the current page, and a later swipe can select it once ready', () => {
+test('a cold neighbor follows the finger and commits while asking for one warm-up', () => {
   const player = slidingPlayerHarness(4);
-  player.render({ frames: { value: { 'work-4': true } } }); player.sync();
-  player.activate(-120); player.move(-300); equal(player.translation('work-4'), 0); equal(player.translation('work-5'), 800);
+  player.activate(-120); player.move(-300); equal(player.translation('work-4'), -300); equal(player.translation('work-5'), 500);
   player.up(-300, -950); player.advance(64); player.sync();
-  deepEqual(player.commits, []); deepEqual(player.waits, [['work-4', 'work-5']]);
-  equal(player.props.index, 4); equal(player.ref.current.isMoving(), false);
-
-  player.props.frames.value = { 'work-4': true, 'work-5': true };
-  player.sync(); deepEqual(player.commits, []);
-  player.activate(-120); equal(player.translation('work-4'), -120); equal(player.translation('work-5'), 680);
-  player.up(-130, -950); player.advance(64); player.sync();
-  equal(player.translation('work-5'), 0); deepEqual(player.commits, [5]);
+  deepEqual(player.commits, [5]); deepEqual(player.waits, [['work-4', 'work-5']]);
+  equal(player.translation('work-5'), 0); equal(player.ref.current.isMoving(), false);
   deepEqual(player.keys, ['work-4', 'work-5', 'work-6']);
 });
 
-test('a fast follow-up swipe and a cold reverse request warming without skipping', () => {
+test('a fast follow-up swipe queues behind the first landing page', () => {
   const player = slidingPlayerHarness(4);
-  player.render({ frames: { value: { 'work-4': true, 'work-5': true } } }); player.sync();
   player.activate(-120); player.up(-160, -950); player.advance(10);
   player.activate(-120); player.up(-160, -950); player.advance(64); player.sync();
   player.advance(64); player.sync();
-  deepEqual(player.commits, [5]); deepEqual(player.waits, [['work-5', 'work-6']]);
-  player.props.frames.value = { 'work-5': true };
-  player.activate(130); player.up(140, 950); player.advance(64); player.sync();
-  deepEqual(player.commits, [5]); deepEqual(player.waits.at(-1), ['work-5', 'work-4']);
+  deepEqual(player.commits, [5, 6]);
+  deepEqual(player.waits, [['work-4', 'work-5'], ['work-5', 'work-6']]);
 });
 
-test('a frame lost during settling prevents the selection from changing', () => {
+test('a page whose frame never arrives still commits instead of bouncing back', () => {
   const player = slidingPlayerHarness(4);
-  player.activate(-120); player.up(-130, -950);
-  player.props.frames.value = { 'work-4': true };
-  player.advance(64); player.sync();
-  deepEqual(player.commits, []); equal(player.translation('work-4'), 0); equal(player.ref.current.isMoving(), false);
+  player.activate(-120); player.up(-130, -950); player.advance(64); player.sync();
+  deepEqual(player.commits, [5]); equal(player.translation('work-5'), 0); equal(player.ref.current.isMoving(), false);
 });
 test('short slow drags return, deliberate flicks select one work, reversals and cancellation return', () => {
   equal(windowStep(-80, -100, 800), 0); equal(windowStep(-200, -100, 800), 1);
@@ -165,14 +153,11 @@ test('automatic advance uses the same animation and respects album/hold/pinch/se
   equal(player.props.index, 5); equal(player.translation('work-5'), 0);
 });
 
-test('programmatic advance also waits for a real target frame', () => {
+test('programmatic advance runs even when the target has no frame yet', () => {
   const player = slidingPlayerHarness(4);
-  player.props.frames.value = { 'work-4': true };
   equal(player.ref.current.go(5), true); player.flushUI(); player.advance(64); player.sync();
-  deepEqual(player.commits, []); deepEqual(player.waits, [['work-4', 'work-5']]);
-  player.props.frames.value = { 'work-4': true, 'work-5': true };
-  equal(player.ref.current.go(5), true); player.flushUI(); player.advance(64); player.sync();
-  deepEqual(player.commits, [5]);
+  deepEqual(player.commits, [5]); deepEqual(player.waits, [['work-4', 'work-5']]);
+  equal(player.translation('work-5'), 0);
 });
 test('an external selection revokes an already-completed animation before its RN callback arrives', () => {
   const player = slidingPlayerHarness(4); player.activate(-25); player.up(-25, -950); player.advance(64);

@@ -19,3 +19,4 @@ export type WorkPagerProps = {
   renderMedia: (id: string, active: boolean) => ReactNode;
   renderChrome: (id: string, active: boolean, gesture?: PagerGesture) => ReactNode;
 };
+

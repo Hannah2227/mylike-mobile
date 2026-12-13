@@ -3,6 +3,7 @@ import { effectiveLike, effectiveSave, folderSelect, mobileSchema, parseSession,
 import * as local from './local-data.ts';
 import type { QueryDb, Continuation, SaveUndo } from './local-data.ts';
 import type { SQLiteDatabase } from 'expo-sqlite';
+import type { MediaResult } from '../douyin.ts';
 function queries(db: Pick<SQLiteDatabase, 'runAsync' | 'getFirstAsync' | 'getAllAsync'>): QueryDb {
   return { runAsync: (sql, values = []) => db.runAsync(sql, values), getFirstAsync: <T>(sql: string, values: (string | number | null)[] = []) => db.getFirstAsync<T>(sql, values), getAllAsync: <T>(sql: string, values: (string | number | null)[] = []) => db.getAllAsync<T>(sql, values) };
 }
@@ -125,8 +126,24 @@ export function createStore({ open, mergeLibrary, mirrorLibrary, clearSource, co
 
   function mirrorCollection(library: LibraryImport) { return write(async () => mirrorLibrary(library, await database())); }
   function clearCollection(source: LibrarySource) { return write(async () => clearSource(source, await database())); }
+  // 播放地址按链接自带的过期时间落库，重启后仍然有效；过期行顺手清掉。
+  async function readMedia(id: string): Promise<MediaResult | null> {
+    await pendingWrites;
+    const row = await (await database()).getFirstAsync<{ payload: string; expires_at: number }>('SELECT payload,expires_at FROM mobile_media_cache WHERE work_id=?', id);
+    if (!row || row.expires_at <= Date.now()) return null;
+    try { return JSON.parse(row.payload) as MediaResult; } catch { return null; }
+  }
+  function writeMedia(id: string, value: MediaResult, expiresAt: number) {
+    return write(async () => {
+      const db = await database();
+      await db.runAsync('INSERT INTO mobile_media_cache(work_id,payload,expires_at) VALUES(?,?,?) ON CONFLICT(work_id) DO UPDATE SET payload=excluded.payload,expires_at=excluded.expires_at', [id, JSON.stringify(value), expiresAt]);
+      await db.runAsync('DELETE FROM mobile_media_cache WHERE expires_at<=?', [Date.now()]);
+    });
+  }
+  async function clearMedia() { await write(async () => { await (await database()).runAsync('DELETE FROM mobile_media_cache'); }); }
+
   async function duplicateCount(library: LibraryImport) { await pendingWrites; return countDuplicates(library, await database()); }
-  return { database, importCollection, mirrorCollection, clearCollection, duplicateCount, page, queueIds, work, updateCover, subscribeCovers, coverRevision: () => coverRevision, mark, undoSaved, folders, groups, createFolder, editFolder, assignGroups, resetLocal, searches, addSearch, removeSearch, visit, updateWatchPoint, continuation, history, historyIds, removeHistory, databaseBytes, accountOverview, clearLibrary, counts, readState, writeState, readBookmark, writeBookmarkQueue, writeBookmarkPoint, dates };
+  return { database, importCollection, mirrorCollection, clearCollection, duplicateCount, page, queueIds, work, updateCover, subscribeCovers, coverRevision: () => coverRevision, mark, undoSaved, folders, groups, createFolder, editFolder, assignGroups, resetLocal, searches, addSearch, removeSearch, visit, updateWatchPoint, continuation, history, historyIds, removeHistory, databaseBytes, accountOverview, clearLibrary, counts, readState, writeState, readBookmark, writeBookmarkQueue, writeBookmarkPoint, dates, readMedia, writeMedia, clearMedia };
 }
 export type MobileStore = ReturnType<typeof createStore>;
 export type HistoryWork = Work & { watchedAt: number; pointKind: string | null; pointValue: number | null };
