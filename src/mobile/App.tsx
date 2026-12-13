@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { DarkTheme, NavigationContainer, useIsFocused } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -36,7 +36,14 @@ function RootNavigator() {
 function Main({ navigation }: NativeStackScreenProps<Routes, 'Main'>) {
   const insets = useSafeAreaInsets(); const focused = useIsFocused();
   const { preferences, ready, pick, importing, importVersion, store, initialTab } = useMobile(); const { counts } = store;
-  const [tab, setTab] = useState<'home' | 'me'>(initialTab); const [channel, setChannel] = useState<HomeChannel>('recommendation'); const [overlay, setOverlay] = useState(false);
+  const [tab, setTab] = useState<'home' | 'me'>(initialTab); const [channel, setChannel] = useState<HomeChannel>(preferences.channel); const [overlay, setOverlay] = useState(false);
+  // 偏好设置是异步读取的：就绪后只对齐一次，之后用户在频道栏的切换不再被覆盖。
+  const channelApplied = useRef(false);
+  useEffect(() => {
+    if (!ready || channelApplied.current) return;
+    channelApplied.current = true;
+    setChannel(preferences.channel);
+  }, [ready, preferences.channel]);
   const [temporaryClear, setTemporaryClear] = useState(false);
   const [homeQueue, setHomeQueue] = useState<(PlaybackQueue & { launch: number }) | null>(null);
   const open = useCallback<OpenQueue>((session, scope, title) => navigation.push('Work', { session, scope, title }), [navigation]);
@@ -116,3 +123,4 @@ const styles = StyleSheet.create({
   selected: { color: '#fff', fontWeight: '700' },
   importButton: { width: 38, height: 30, borderWidth: 2.2, borderColor: '#fff', borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
 });
+
