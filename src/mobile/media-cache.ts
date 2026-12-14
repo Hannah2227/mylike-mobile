@@ -28,7 +28,8 @@ export async function loadPlaybackMedia(id: string, signal: AbortSignal, store?:
   if (store) {
     try {
       const saved = await store.readMedia(id);
-      if (saved) return saved;
+      // 早先落库的记录里没有发布日期，这种老记录当没命中，重新取一次才能补上日期。
+      if (saved && saved.publishedAt) return saved;
     } catch { /* 落库缓存只做加速，读失败继续走网络。 */ }
   }
   const value = await resolveWithRetry(id, signal);

@@ -15,7 +15,7 @@ import type { PageTouch, PagerHandle, WorkPagerProps } from './player-types';
 function FeedPage({ workId, position, active, touch, config }: {
   workId: string; position: number; active: boolean; touch: PageTouch; config: WorkPagerProps;
 }) {
-  const { width, height, enabled, gallery, boostable, photo, photos, photoX, x, frames, onBoost, onBoostTarget, onBoostLock, onPinch, onMotion, onPrepare, onLike, onTap, onHold, clearActive, onClearEnter, onClearExit, zoomResetToken, onZoom, zoomPan } = config;
+  const { width, height, enabled, gallery, boostable, photo, photos, photoX, x, onBoost, onBoostTarget, onBoostLock, onPinch, onMotion, onPrepare, onLike, onTap, onHold, clearActive, onClearEnter, onClearExit, zoomResetToken, onZoom, zoomPan } = config;
   const swipeChannels = Boolean(config.onChannelSwipe);
   const { native, phase, owner } = touch;
   const scale = useSharedValue(1); const zoomX = useSharedValue(0); const zoomY = useSharedValue(0);
@@ -30,6 +30,11 @@ function FeedPage({ workId, position, active, touch, config }: {
   // 上一帧的捏合焦点，用来识别“松开一根手指”造成的焦点跳变。
   const lastFocalX = useSharedValue(0); const lastFocalY = useSharedValue(0);
   const generation = useSharedValue(0); const locked = useSharedValue(false); const panning = useSharedValue(false);
+  // 底部条子起手区：整条铺满屏宽，从文案下面的空隙一直到页面底边。
+  // 在这里横拖＝拉出缩略图界面并一路跟手；轻点＝在 feed 里跳到点到的那一张。都不切频道、不在 feed 里拖图。
+  const scrubZone = height - (config.scrubZoneHeight ?? 60);
+  const canScrub = gallery && photos > 1 && Boolean(config.onAlbumScrubStart);
+  const scrubbing = useSharedValue(false);
   const currentPhoto = useSharedValue(active ? photo : 0); const originX = useSharedValue(0); const albumDrag = useSharedValue(false);
   const boosting = useSharedValue(false); const boostStart = useSharedValue(0); const boostTarget = useSharedValue(false); const holdDistance = useSharedValue(10);
   const pinchOrigin = useSharedValue<PinchOrigin>({ scale: 1, x: 0, y: 0, focalX: 0, focalY: 0 });
@@ -48,8 +53,21 @@ function FeedPage({ workId, position, active, touch, config }: {
   const commitChannel = useCallback((step: -1 | 1, token: number) => {
     if (alive.current && latest.current.active && latest.current.enabled && generation.value === token) latest.current.config.onChannelSwipe?.(step);
   }, [generation]);
+  // 条子起手区：横拖拉出缩略图界面、之后每个位移都报给外面，松手收回；轻点报一个落点 x。
+  const beginAlbumScrub = useCallback(() => {
+    if (alive.current && latest.current.active && latest.current.enabled) latest.current.config.onAlbumScrubStart?.();
+  }, []);
+  const moveAlbumScrub = useCallback((x: number) => {
+    if (alive.current && latest.current.active && latest.current.enabled) latest.current.config.onAlbumScrubMove?.(x);
+  }, []);
+  const endAlbumScrub = useCallback(() => {
+    if (alive.current && latest.current.active && latest.current.enabled) latest.current.config.onAlbumScrubEnd?.();
+  }, []);
+  const tapAlbumAt = useCallback((x: number) => {
+    if (alive.current && latest.current.active && latest.current.enabled) latest.current.config.onAlbumTapAt?.(x);
+  }, []);
   useLayoutEffect(() => {
-    generation.value++; cancelled.value = true; locked.value = false; panning.value = false;
+    generation.value++; cancelled.value = true; locked.value = false; panning.value = false; scrubbing.value = false;
     cancelAnimation(scale); cancelAnimation(zoomX); cancelAnimation(zoomY); scale.value = 1; zoomX.value = 0; zoomY.value = 0;
     multi.value = false; hadMulti.value = false; boosting.value = false; boostTarget.value = false; holdDistance.value = 10; clearSent.value = false;
     beginClear.value = false; entering.value = false; exiting.value = false; zoomDragging.value = false;
@@ -58,7 +76,7 @@ function FeedPage({ workId, position, active, touch, config }: {
       cancelAnimation(photoX); cancelAnimation(x); x.value = 0; owner.value = -1;
       onBoost(false); onBoostTarget(false); onPinch(false); onMotion(phase.value !== 0);
     }
-  }, [active, enabled, width, generation, cancelled, locked, panning, scale, zoomX, zoomY, multi, hadMulti, boosting, boostTarget, holdDistance, owner, position, photoX, x, onBoost, onBoostTarget, onPinch, onMotion, phase, zoomed, onZoom, beginClear, entering, exiting, zoomDragging]);
+  }, [active, enabled, width, generation, cancelled, locked, panning, scrubbing, scale, zoomX, zoomY, multi, hadMulti, boosting, boostTarget, holdDistance, owner, position, photoX, x, onBoost, onBoostTarget, onPinch, onMotion, phase, zoomed, onZoom, beginClear, entering, exiting, zoomDragging]);
   // 返回键要求“先退出放大、再退出清屏”：外层把 token 加一，这里把画面收回原尺寸。
   useEffect(() => {
     cancelAnimation(scale); cancelAnimation(zoomX); cancelAnimation(zoomY);
@@ -160,6 +178,8 @@ function FeedPage({ workId, position, active, touch, config }: {
   const pan = usePanGesture({ enabled: pagingAllowed, activeOffsetX: [-8, 8], failOffsetY: [-11, 11], maxPointers: 1, block: native,
     onActivate: e => {
       'worklet'; if (multi.value || hadMulti.value || cancelled.value) return;
+      // 从底部条子起手：拉出缩略图界面，之后这次手势全程跟手，不切频道也不在 feed 里翻图。
+      if (canScrub && e.y > scrubZone) { scrubbing.value = true; scheduleOnRN(beginAlbumScrub); return; }
       generation.value++; cancelAnimation(photoX); cancelAnimation(x); owner.value = position; locked.value = false; panning.value = true; albumDrag.value = gallery;
       originX.value = gallery ? photoX.value : x.value;
       panBaseX.value = e.translationX;
@@ -167,11 +187,13 @@ function FeedPage({ workId, position, active, touch, config }: {
       scheduleOnRN(onMotion, true);
     },
     onUpdate: e => {
-      'worklet'; if (!panning.value || locked.value || multi.value || hadMulti.value || cancelled.value) return;
+      'worklet'; if (scrubbing.value) { scheduleOnRN(moveAlbumScrub, e.x); return; }
+      if (!panning.value || locked.value || multi.value || hadMulti.value || cancelled.value) return;
       dragHorizontal(e.translationX - panBaseX.value);
     },
     onDeactivate: e => {
-      'worklet'; if (!panning.value || multi.value || hadMulti.value || cancelled.value) return;
+      'worklet'; if (scrubbing.value) { scrubbing.value = false; scheduleOnRN(endAlbumScrub); return; }
+      if (!panning.value || multi.value || hadMulti.value || cancelled.value) return;
       panning.value = false; locked.value = true; const token = ++generation.value;
       const dragX = e.translationX - panBaseX.value;
       const step = e.canceled ? 0 : swipeStep(dragX, e.velocityX, width);
@@ -198,11 +220,11 @@ function FeedPage({ workId, position, active, touch, config }: {
         const step = e.canceled ? 0 : swipeStep(x.value, e.velocityX, width); const target = step > 0 ? -width : 0;
         x.value = withSpring(target, snapSpring(target - x.value, e.velocityX, width), done => {
           if (token !== generation.value) return; locked.value = false;
-          if (done) { release(); if (step > 0) scheduleOnRN(commitSide, token); else scheduleOnRN(onPrepare, false); }
+          if (done) { release(); if (step > 0) scheduleOnRN(commitSide, token); else { scheduleOnRN(onPrepare, false); scheduleOnRN(onMotion, false); } }
         });
       }
     },
-    onFinalize: () => { 'worklet'; if (panning.value && !multi.value && !locked.value) { panning.value = false; photoX.value = -currentPhoto.value * width; x.value = 0; release(); scheduleOnRN(onPrepare, false); } },
+    onFinalize: () => { 'worklet'; if (scrubbing.value) { scrubbing.value = false; scheduleOnRN(endAlbumScrub); return; } if (panning.value && !multi.value && !locked.value) { panning.value = false; photoX.value = -currentPhoto.value * width; x.value = 0; release(); scheduleOnRN(onPrepare, false); scheduleOnRN(onMotion, false); } },
   });
   // 放大之后，单指只用来挪画面：横竖都跟手，碰到边缘就停住。
   const panZoom = usePanGesture({ enabled: zoomAllowed, minDistance: 2, maxPointers: 1, block: native,
@@ -226,7 +248,7 @@ function FeedPage({ workId, position, active, touch, config }: {
   const double = useTapGesture({ enabled: allowed, numberOfTaps: 2, maxDelay: 240, maxDistance: 10, block: native,
     onActivate: () => { 'worklet'; if (!locked.value && !multi.value && !hadMulti.value && !cancelled.value) scheduleOnRN(onLike); } });
   const single = useTapGesture({ enabled: allowed, maxDuration: 250, maxDistance: 10, block: native,
-    onActivate: () => { 'worklet'; if (!locked.value && !multi.value && !hadMulti.value && !cancelled.value) scheduleOnRN(onTap); } });
+    onActivate: e => { 'worklet'; if (locked.value || multi.value || hadMulti.value || cancelled.value) return; if (canScrub && e.y > scrubZone) { scheduleOnRN(tapAlbumAt, e.x); return; } scheduleOnRN(onTap); } });
   const hold = useLongPressGesture({ enabled: allowed, minDuration: 450, maxDistance: holdDistance, numberOfPointers: 1, shouldCancelWhenOutside: false, block: native,
     onActivate: e => {
       'worklet'; if (locked.value || multi.value || hadMulti.value || cancelled.value) return;
@@ -262,7 +284,16 @@ export const FeedPager = forwardRef<PagerHandle, WorkPagerProps>(function FeedPa
   const renderPage = useCallback((workId: string, position: number, active: boolean, touch: PageTouch) =>
     <FeedPage workId={workId} position={position} active={active} touch={touch} config={config} />, [config]);
   return <SlidingWorkPager ref={ref} ids={config.ids} index={config.index} width={config.width} height={config.height} enabled={config.enabled}
-    onCommit={config.onCommit} onWaitForFrame={config.onWaitForFrame} onMotion={config.onMotion} renderPage={renderPage} />;
+    onCommit={config.onCommit} onWaitForFrame={config.onWaitForFrame} onMotion={config.onMotion} renderPage={renderPage} verticalPaging={config.verticalPaging !== false} />;
 });
+
+
+
+
+
+
+
+
+
 
 

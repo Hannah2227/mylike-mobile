@@ -42,18 +42,20 @@ export function openLibrary(name = 'mylike-mobile.db'): Promise<SQLiteDatabase> 
   openings.set(name, opening); return opening;
 }
 
-export async function mirrorLibrary(file: LibraryImport, db?: SQLiteDatabase): Promise<void> {
-  return mirrorImportedLibrary(file, db ?? await openLibrary());
-}
-export async function clearSource(source: LibrarySource, db?: SQLiteDatabase): Promise<void> {
-  return clearImportedSource(source, db ?? await openLibrary());
-}
 export async function duplicateCount(file: LibraryImport, db?: SQLiteDatabase): Promise<number> {
   return countImportedDuplicates(file, db ?? await openLibrary());
 }
 
 export async function mergeLibrary(file: LibraryImport, db?: SQLiteDatabase): Promise<void> {
   return mergeImportedLibrary(file, db ?? await openLibrary());
+}
+
+export async function mirrorLibrary(file: LibraryImport, db?: SQLiteDatabase): Promise<void> {
+  return mirrorImportedLibrary(file, db ?? await openLibrary());
+}
+
+export async function clearSource(source: LibrarySource, db?: SQLiteDatabase): Promise<void> {
+  return clearImportedSource(source, db ?? await openLibrary());
 }
 
 function libraryFilter({ source, folderId, search, filter, period }: LibraryScope) {
@@ -185,4 +187,3 @@ export async function writeReviewPoint(workId: string, point: ReviewPoint) {
   await db.runAsync('UPDATE review_bookmark SET point_kind=?,point_value=? WHERE singleton=1 AND work_id=?',
     point.kind, point.value, workId);
 }
-

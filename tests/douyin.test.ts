@@ -19,6 +19,31 @@ test('keeps real presentation metadata without inventing missing public counts',
   deepEqual(value.statistics, { likes: 0, comments: 12 });
 });
 
+test('renders an article work as its cover plus title and body instead of an empty video', () => {
+  const articleBody = JSON.stringify({
+    status_code: 0,
+    aweme_detail: {
+      aweme_id: SAMPLE_ID,
+      desc: '#神州大地各凭本事吃饭',
+      media_type: 43,
+      aweme_type: 163,
+      video: { duration: 0, play_addr: { url_list: [mediaUrl] }, cover: { url_list: ['https://images.example.test/cover'] } },
+      music: { title: '原声', play_url: { url_list: ['http://music.example.test/insecure', 'https://music.example.test/track'] } },
+      article_info: {
+        article_title: '有人在岸上喝彩',
+        article_content: JSON.stringify({ markdown: '## 小标题\n\n神州大地，各凭本事吃饭。', long_article_abstract: '神州大地' }),
+      },
+    },
+  });
+  const value = parseMediaDetail(articleBody, SAMPLE_ID);
+  ok('images' in value, '文章应当按单张图集返回封面');
+  deepEqual(value.images, [{ candidates: ['https://images.example.test/cover'], liveCandidates: [] }]);
+  equal(value.coverUrl, 'https://images.example.test/cover');
+  equal(value.title, '有人在岸上喝彩\n小标题\n\n神州大地，各凭本事吃饭。');
+  // 文章也带配乐：以前这里写死空数组，背景音乐永远不响。
+  deepEqual(value.musicCandidates, ['https://music.example.test/track']);
+});
+
 test('rejects an invalid work ID before making a request', async (context) => {
   const request = context.mock.method(globalThis, 'fetch', async () => new Response(detailBody));
   await rejects(resolveMedia(`${SAMPLE_ID}&aid=1`), /作品 ID 无效/);

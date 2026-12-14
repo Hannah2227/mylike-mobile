@@ -15,11 +15,11 @@ export type Point = { kind: 'video' | 'gallery'; value: number };
 export type Session = { ids: string[]; index: number; mode: 'ordered' | 'shuffle'; point: Point | null };
 export type Preferences = { auto: boolean; rate: number; clear: boolean; channel: HomeChannel; warm: boolean };
 export const defaultPreferences: Preferences = { auto: false, rate: 1, clear: false, channel: 'recommendation', warm: true };
+export const rates = [0.75, 1, 1.25, 1.5, 2];
 // 移动预热开关：开着时 Wi-Fi 和移动网络都预热；关着时只有 Wi-Fi 预热。
 export function warmupAllowed(mobileWarm: boolean, wifi: boolean): boolean {
   return mobileWarm || wifi;
 }
-export const rates = [0.75, 1, 1.25, 1.5, 2];
 export const mobileSchema = `
   CREATE TABLE IF NOT EXISTS mobile_marks (
     work_id TEXT PRIMARY KEY NOT NULL, liked INTEGER, saved INTEGER,
@@ -67,7 +67,15 @@ export function whereScope(scope: Scope, ignorePeriod = false) {
   }
   return { where: `WHERE ${clauses.join(' AND ')}`, values };
 }
-export function queueQuery(scope: Scope) { const q = whereScope(scope); return { sql: `SELECT w.id ${workFrom} ${q.where} ORDER BY w.published_at DESC,w.id DESC`, values: q.values }; }
+// 「喜欢」「全部」都按抖音真实的喜欢顺序排（source_order 就是清单里的名次），
+// 不能再按发布时间重排，否则和抖音看到的顺序对不上。
+export function orderByScope(scope: Scope) {
+  return scope.source === 'likes' || scope.source === 'all'
+    ? 'ORDER BY w.source_order IS NULL,w.source_order,w.published_at DESC,w.id DESC'
+    : 'ORDER BY w.published_at DESC,w.id DESC';
+}
+
+export function queueQuery(scope: Scope) { const q = whereScope(scope); return { sql: `SELECT w.id ${workFrom} ${q.where} ${orderByScope(scope)}`, values: q.values }; }
 
 export function shuffled(ids: readonly string[], avoidFirst?: string, random = Math.random): string[] {
   const result = [...new Set(ids)];
@@ -114,4 +122,3 @@ export function swipeStep(distance: number, velocity: number, extent: number): -
   if (Math.abs(distance) < extent * 0.22 && !(fast && Math.abs(distance) >= 18)) return 0;
   return distance < 0 ? 1 : -1;
 }
-

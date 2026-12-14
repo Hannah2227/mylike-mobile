@@ -21,13 +21,15 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
   onCommit: (index: number) => void; onMotion: (moving: boolean) => void;
   onWaitForFrame: (current: string, target: string, direction: -1 | 1) => void;
   renderPage: (id: string, position: number, current: boolean, touch: PageTouch) => ReactNode;
-}>(function SlidingWorkPager({ ids, index, width, height, enabled, onCommit, onMotion, onWaitForFrame, renderPage }, ref) {
+  // 长文案展开时把上下翻页让给文案滚动，别抢走手势。
+  verticalPaging?: boolean;
+}>(function SlidingWorkPager({ ids, index, width, height, enabled, onCommit, onMotion, onWaitForFrame, renderPage, verticalPaging = true }, ref) {
   const count = ids.length;
   const current = ids[index]; const before = ids[index - 1]; const after = ids[index + 1];
   const offset = useSharedValue(index * height); const center = useSharedValue(index); const target = useSharedValue(index);
   // 0 idle, 1 dragging, 2 settling, 3 waiting for React to install the new window.
   const phase = useSharedValue(0); const owner = useSharedValue(-1); const generation = useSharedValue(0); const epoch = useSharedValue(0);
-  const finger = useSharedValue<Touch>(emptyTouch); const allowed = useDerivedValue(() => enabled && owner.value < 0);
+  const finger = useSharedValue<Touch>(emptyTouch); const allowed = useDerivedValue(() => enabled && verticalPaging && owner.value < 0);
   const [completion, setCompletion] = useState(-1);
   const mounted = useRef(true); const revision = useRef(0); const extent = useRef({ width, height, ids });
   const pageSync = useRef(createPageSync(index)).current;
@@ -40,9 +42,10 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
     if (mounted.current && source === revision.current && token === generation.value && phase.value === 0) latest.current.onMotion(owner.value >= 0);
   }, [generation, phase, owner]);
   const finish = useCallback((next: number, token: number, source: number, changingPage: boolean) => {
-    if (!mounted.current || !latest.current.enabled || source !== revision.current || token !== generation.value || target.value !== next) return;
-    // No queue/window/role update until the last animation frame has completed.
-    if (changingPage) { pageSync.request(next); latest.current.onCommit(next); }
+    if (!mounted.current || source !== revision.current || token !== generation.value || target.value !== next) return;
+    // 动画收尾必须把 phase 交回去：这里不再看 enabled，
+    // 否则中间被禁用一下就把 phase 永久停在 3，上下翻页（含滑回上一条）整条卡死。
+    if (changingPage && latest.current.enabled) { pageSync.request(next); latest.current.onCommit(next); }
     setCompletion(token);
   }, [generation, target, pageSync]);
   const waitForFrame = useCallback((workId: string, direction: -1 | 1, token: number, source: number) => {
@@ -147,3 +150,5 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
     </Page>)}
   </View></GestureDetector>;
 });
+
+
