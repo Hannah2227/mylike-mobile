@@ -65,11 +65,21 @@ function Main({ navigation }: NativeStackScreenProps<Routes, 'Main'>) {
   const [temporaryClear, setTemporaryClear] = useState(false);
   // 双指捏放带出来的清屏：也要让底部导航让位，画面才真的铺满。
   const [pinchClear, setPinchClear] = useState(false);
+  // 横屏观看页盖在最上层：底部导航也得让开，不然会露在横屏页底下。
+  const [fullscreen, setFullscreen] = useState(false);
   const [homeQueue, setHomeQueue] = useState<(PlaybackQueue & { launch: number }) | null>(null);
+  // 从「我」点进去的播放，第一次返回回「我」；之后这一层就不再拦返回键，
+  // 免得在「我」和「首页」之间来回弹、退不出去。
+  const [queueBackUsed, setQueueBackUsed] = useState(false);
+  // 从「我」点进去之前停在哪个频道：退回来要回到原来的频道，不能永远落在「全部」。
+  const channelRef = useRef(channel); channelRef.current = channel;
+  const returnChannel = useRef<HomeChannel>(preferences.channel);
   const open = useCallback<OpenQueue>((session, scope, title) => navigation.push('Work', { session, scope, title }), [navigation]);
   const playOnHome = useCallback<OpenQueue>((session, scope, title) => {
     const queue = session.index > 0 ? { ...session, ids: session.ids.slice(session.index), index: 0 } : session;
+    returnChannel.current = channelRef.current;
     setHomeQueue(previous => ({ session: queue, scope, title, launch: (previous?.launch ?? 0) + 1 }));
+    setQueueBackUsed(false);
     setChannel(scope.source);
     setTab('home');
   }, []);
@@ -87,19 +97,20 @@ function Main({ navigation }: NativeStackScreenProps<Routes, 'Main'>) {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { setTab('home'); return true; }); return () => subscription.remove();
   }, [focused, tab]);
   const clear = tab === 'home' && preferences.clear;
-  const footerVisible = tab === 'me' || !clear && !temporaryClear && !pinchClear && !overlay;
+  const footerVisible = tab === 'me' || !clear && !temporaryClear && !pinchClear && !overlay && !fullscreen;
   const footerHeight = feedFooterHeight(insets.bottom);
   const sessionKey = homeSessionKey(channel);
   const selectedQueue = homeQueue?.scope.source === channel ? homeQueue : null;
   const feedKey = selectedQueue ? `${sessionKey}:${selectedQueue.launch}` : channel === 'recommendation' ? `${sessionKey}:${importVersion}` : sessionKey;
   if (!ready) return <SafeAreaView style={ui.screen}><ActivityIndicator color="#fff" style={{ flex: 1 }} /></SafeAreaView>;
   return <View style={[ui.screen, { backgroundColor: tab === 'home' && !overlay ? '#000' : '#151723' }]}>
-    <StatusBar barStyle="light-content" hidden={(clear || temporaryClear || pinchClear) && focused && tab === 'home'} />
+    <StatusBar barStyle="light-content" hidden={(clear || temporaryClear) && focused && tab === 'home'} />
     <View collapsable={false} pointerEvents="box-none" style={styles.main}>
       <View style={[StyleSheet.absoluteFill, { display: tab === 'home' ? 'flex' : 'none' }]}><FeedScreen key={feedKey}
         channel={channel} initial={selectedQueue?.session} scope={selectedQueue?.scope} title={selectedQueue?.title}
         sessionKey={sessionKey} visible={tab === 'home'} onChannel={selectHomeChannel} onChoosePlaylist={() => setTab('me')}
-        bottomInset={clear || pinchClear ? 0 : footerHeight} onImport={() => void importList()} onOpen={open} onOverlay={setOverlay} onTemporaryClear={setTemporaryClear} onClearScreen={setPinchClear} /></View>
+        onBack={selectedQueue && !queueBackUsed ? () => { setQueueBackUsed(true); setHomeQueue(null); setChannel(returnChannel.current); setTab('me'); } : undefined}
+        bottomInset={clear || pinchClear ? 0 : footerHeight} onImport={() => void importList()} onOpen={open} onOverlay={setOverlay} onTemporaryClear={setTemporaryClear} onClearScreen={setPinchClear} onFullscreen={setFullscreen} /></View>
       <SafeAreaView pointerEvents={tab === 'me' ? 'auto' : 'none'} accessibilityElementsHidden={tab !== 'me'} importantForAccessibility={tab === 'me' ? 'auto' : 'no-hide-descendants'} edges={['top','left','right']} style={[StyleSheet.absoluteFill, { bottom: footerHeight, opacity: tab === 'me' ? 1 : 0, zIndex: tab === 'me' ? 1 : -1 }]}><MeScreen visible={tab === 'me' && focused} onOpen={playOnHome} onImport={() => void importList()} onSearch={search} onMore={() => navigation.navigate('More')} /></SafeAreaView>
     </View>
     {footerVisible && <View style={[styles.footer, { position: 'absolute', bottom: 0, left: 0, right: 0, height: footerHeight, paddingBottom: Math.max(8, insets.bottom), paddingLeft: insets.left, paddingRight: insets.right }]}>
@@ -143,4 +154,3 @@ const styles = StyleSheet.create({
   selected: { color: '#fff', fontWeight: '700' },
   importButton: { width: 38, height: 30, borderWidth: 2.2, borderColor: '#fff', borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
 });
-
