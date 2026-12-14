@@ -18,17 +18,18 @@ function Page({ position, active, height, offset, children }: { position: number
 
 export const SlidingWorkPager = forwardRef<PagerHandle, {
   ids: string[]; index: number; width: number; height: number; enabled: boolean;
-  frames: SharedValue<Record<string, boolean>>;
   onCommit: (index: number) => void; onMotion: (moving: boolean) => void;
   onWaitForFrame: (current: string, target: string, direction: -1 | 1) => void;
   renderPage: (id: string, position: number, current: boolean, touch: PageTouch) => ReactNode;
-}>(function SlidingWorkPager({ ids, index, width, height, enabled, frames, onCommit, onMotion, onWaitForFrame, renderPage }, ref) {
+  // 长文案展开时把上下翻页让给文案滚动，别抢走手势。
+  verticalPaging?: boolean;
+}>(function SlidingWorkPager({ ids, index, width, height, enabled, onCommit, onMotion, onWaitForFrame, renderPage, verticalPaging = true }, ref) {
   const count = ids.length;
   const current = ids[index]; const before = ids[index - 1]; const after = ids[index + 1];
   const offset = useSharedValue(index * height); const center = useSharedValue(index); const target = useSharedValue(index);
   // 0 idle, 1 dragging, 2 settling, 3 waiting for React to install the new window.
   const phase = useSharedValue(0); const owner = useSharedValue(-1); const generation = useSharedValue(0); const epoch = useSharedValue(0);
-  const finger = useSharedValue<Touch>(emptyTouch); const allowed = useDerivedValue(() => enabled && owner.value < 0);
+  const finger = useSharedValue<Touch>(emptyTouch); const allowed = useDerivedValue(() => enabled && verticalPaging && owner.value < 0);
   const [completion, setCompletion] = useState(-1);
   const mounted = useRef(true); const revision = useRef(0); const extent = useRef({ width, height, ids });
   const pageSync = useRef(createPageSync(index)).current;
@@ -41,9 +42,10 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
     if (mounted.current && source === revision.current && token === generation.value && phase.value === 0) latest.current.onMotion(owner.value >= 0);
   }, [generation, phase, owner]);
   const finish = useCallback((next: number, token: number, source: number, changingPage: boolean) => {
-    if (!mounted.current || !latest.current.enabled || source !== revision.current || token !== generation.value || target.value !== next) return;
-    // No queue/window/role update until the last animation frame has completed.
-    if (changingPage) { pageSync.request(next); latest.current.onCommit(next); }
+    if (!mounted.current || source !== revision.current || token !== generation.value || target.value !== next) return;
+    // 动画收尾必须把 phase 交回去：这里不再看 enabled，
+    // 否则中间被禁用一下就把 phase 永久停在 3，上下翻页（含滑回上一条）整条卡死。
+    if (changingPage && latest.current.enabled) { pageSync.request(next); latest.current.onCommit(next); }
     setCompletion(token);
   }, [generation, target, pageSync]);
   const waitForFrame = useCallback((workId: string, direction: -1 | 1, token: number, source: number) => {
@@ -52,9 +54,9 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
   }, [current, generation]);
   const drag = useCallback((translation: number) => {
     'worklet';
-    const destination = translation < 0 ? after : before;
-    return destination && !frames.value[destination] ? center.value * height : windowDrag(center.value, translation, height, count);
-  }, [after, before, frames, center, height, count]);
+    // 翻页不再等目标页首帧：手指一动就跟着走，画面在动画过程中补上。
+    return windowDrag(center.value, translation, height, count);
+  }, [center, height, count]);
   const startDrag = useCallback((translation: number) => {
     'worklet'; const token = ++generation.value; phase.value = 1;
     offset.value = drag(translation); scheduleOnRN(begin, token, epoch.value);
@@ -62,23 +64,18 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
   const settle = useCallback((step: -1 | 0 | 1) => {
     'worklet'; const anchor = center.value; const token = ++generation.value; const source = epoch.value;
     const requested = step > 0 ? after : step < 0 ? before : undefined;
-    const changingPage = Boolean(requested && frames.value[requested]);
+    const changingPage = Boolean(requested);
     const next = changingPage ? anchor + step : anchor;
-    if (requested && step && !changingPage) scheduleOnRN(waitForFrame, requested, step, token, source);
+    // 首帧没到也照常翻过去（黑一下比卡住的观感好），这里只顺手催一次预热。
+    if (requested && step) scheduleOnRN(waitForFrame, requested, step, token, source);
     const destination = next * height;
     const duration = windowDuration(destination - offset.value, height, changingPage);
     target.value = next; phase.value = 2; scheduleOnRN(begin, token, source);
     offset.value = withTiming(destination, { duration, easing: Easing.out(Easing.quad) }, done => {
       if (!done || token !== generation.value || source !== epoch.value) return;
-      if (changingPage && requested && !frames.value[requested]) {
-        target.value = anchor; offset.value = anchor * height;
-        phase.value = 3; if (step) scheduleOnRN(waitForFrame, requested, step, token, source);
-        scheduleOnRN(finish, anchor, token, source, false);
-        return;
-      }
       phase.value = 3; scheduleOnRN(finish, next, token, source, changingPage);
     });
-  }, [before, after, frames, center, generation, epoch, target, phase, begin, offset, height, finish, waitForFrame]);
+  }, [before, after, center, generation, epoch, target, phase, begin, offset, height, finish, waitForFrame]);
   const acknowledge = useCallback((at: number, token: number) => {
     'worklet'; if (token !== generation.value || phase.value !== 3 || target.value !== at) return;
     center.value = at; phase.value = 0;
@@ -153,3 +150,5 @@ export const SlidingWorkPager = forwardRef<PagerHandle, {
     </Page>)}
   </View></GestureDetector>;
 });
+
+

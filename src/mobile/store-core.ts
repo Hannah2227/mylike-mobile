@@ -1,14 +1,18 @@
-import { allowedCover, type LibraryImport } from '../library-format.ts';
-import { effectiveLike, effectiveSave, folderSelect, mobileSchema, parseSession, queueQuery, workFrom, workSelect, whereScope, type Point, type Scope, type Session, type Work } from './model.ts';
+import { allowedCover, type LibraryImport, type LibrarySource } from '../library-format.ts';
+import type { MediaResult } from '../douyin.ts';
+import { effectiveLike, effectiveSave, folderSelect, mobileSchema, orderByScope, parseSession, queueQuery, workFrom, workSelect, whereScope, type Point, type Scope, type Session, type Work } from './model.ts';
 import * as local from './local-data.ts';
 import type { QueryDb, Continuation, SaveUndo } from './local-data.ts';
 import type { SQLiteDatabase } from 'expo-sqlite';
+
+// 详情解析口径变了就加一，老缓存自动失效（比如「文章」类作品从黑屏改成封面、图集补上每张宽高）。
+const MEDIA_CACHE_VERSION = 4;
 function queries(db: Pick<SQLiteDatabase, 'runAsync' | 'getFirstAsync' | 'getAllAsync'>): QueryDb {
   return { runAsync: (sql, values = []) => db.runAsync(sql, values), getFirstAsync: <T>(sql: string, values: (string | number | null)[] = []) => db.getFirstAsync<T>(sql, values), getAllAsync: <T>(sql: string, values: (string | number | null)[] = []) => db.getAllAsync<T>(sql, values) };
 }
 
-export type StoreDependencies = { open: () => Promise<SQLiteDatabase>; mergeLibrary: (library: LibraryImport, db: SQLiteDatabase) => Promise<void>; countDuplicates: (library: LibraryImport, db: SQLiteDatabase) => Promise<number> };
-export function createStore({ open, mergeLibrary, countDuplicates }: StoreDependencies) {
+export type StoreDependencies = { open: () => Promise<SQLiteDatabase>; mergeLibrary: (library: LibraryImport, db: SQLiteDatabase) => Promise<void>; mirrorLibrary: (library: LibraryImport, db: SQLiteDatabase) => Promise<void>; clearSource: (source: LibrarySource, db: SQLiteDatabase) => Promise<void>; countDuplicates: (library: LibraryImport, db: SQLiteDatabase) => Promise<number> };
+export function createStore({ open, mergeLibrary, mirrorLibrary, clearSource, countDuplicates }: StoreDependencies) {
   let ready: ReturnType<typeof open> | undefined;
   let pendingWrites = Promise.resolve();
   let coverRevision = 0;
@@ -23,6 +27,8 @@ export function createStore({ open, mergeLibrary, countDuplicates }: StoreDepend
     return next;
   }
   function importCollection(library: LibraryImport) { return write(async () => mergeLibrary(library, await database())); }
+  function mirrorCollection(library: LibraryImport) { return write(async () => mirrorLibrary(library, await database())); }
+  function clearCollection(source: LibrarySource) { return write(async () => clearSource(source, await database())); }
   function database() {
     return ready ??= open().then(async db => { await db.execAsync(mobileSchema); return db; }).catch(error => { ready = undefined; throw error; });
   }
@@ -32,7 +38,7 @@ export function createStore({ open, mergeLibrary, countDuplicates }: StoreDepend
   async function page(scope: Scope, offset = 0, limit = 60) {
     await pendingWrites;
     const db = await database(); const query = whereScope(scope);
-    const items = await db.getAllAsync<Work>(`${workSelect} ${query.where} ORDER BY w.published_at DESC,w.id DESC LIMIT ? OFFSET ?`, [...query.values, Math.max(60, Math.floor(limit)), offset]);
+    const items = await db.getAllAsync<Work>(`${workSelect} ${query.where} ${orderByScope(scope)} LIMIT ? OFFSET ?`, [...query.values, Math.max(60, Math.floor(limit)), offset]);
     const total = offset === 0 ? (await db.getFirstAsync<{ n: number }>(`SELECT count(*) n ${from} ${query.where}`, query.values))?.n ?? 0 : null;
     return { items: items.map(normalize), total };
   }
@@ -123,8 +129,28 @@ export function createStore({ open, mergeLibrary, countDuplicates }: StoreDepend
     return { years: [...years].map(([year, months]) => ({ year, months })), unknown: rows.some(row => row.value === null) };
   }
 
+  async function readMedia(id: string): Promise<MediaResult | null> {
+    await pendingWrites;
+    const row = await (await database()).getFirstAsync<{ payload: string; expires_at: number }>('SELECT payload,expires_at FROM mobile_media_cache WHERE work_id=?', id);
+    if (!row || row.expires_at <= Date.now()) return null;
+    try {
+      const saved = JSON.parse(row.payload) as { version?: number; value?: MediaResult };
+      // 老格式（或解析口径变更前的）缓存直接作废，避免继续拿旧结果播黑屏。
+      if (saved?.version !== MEDIA_CACHE_VERSION || !saved.value) return null;
+      return saved.value;
+    } catch { return null; }
+  }
+  function writeMedia(id: string, value: MediaResult, expiresAt: number) {
+    return write(async () => {
+      const db = await database();
+      await db.runAsync('INSERT INTO mobile_media_cache(work_id,payload,expires_at) VALUES(?,?,?) ON CONFLICT(work_id) DO UPDATE SET payload=excluded.payload,expires_at=excluded.expires_at', [id, JSON.stringify({ version: MEDIA_CACHE_VERSION, value }), expiresAt]);
+      // 顺手清掉过期行，表不会无限长。
+      await db.runAsync('DELETE FROM mobile_media_cache WHERE expires_at<=?', [Date.now()]);
+    });
+  }
+  async function clearMedia() { await write(async () => { await (await database()).runAsync('DELETE FROM mobile_media_cache'); }); }
   async function duplicateCount(library: LibraryImport) { await pendingWrites; return countDuplicates(library, await database()); }
-  return { database, importCollection, duplicateCount, page, queueIds, work, updateCover, subscribeCovers, coverRevision: () => coverRevision, mark, undoSaved, folders, groups, createFolder, editFolder, assignGroups, resetLocal, searches, addSearch, removeSearch, visit, updateWatchPoint, continuation, history, historyIds, removeHistory, databaseBytes, accountOverview, clearLibrary, counts, readState, writeState, readBookmark, writeBookmarkQueue, writeBookmarkPoint, dates };
+  return { database, importCollection, mirrorCollection, clearCollection, duplicateCount, page, queueIds, work, updateCover, subscribeCovers, coverRevision: () => coverRevision, mark, undoSaved, folders, groups, createFolder, editFolder, assignGroups, resetLocal, searches, addSearch, removeSearch, visit, updateWatchPoint, continuation, history, historyIds, removeHistory, databaseBytes, accountOverview, clearLibrary, counts, readState, writeState, readBookmark, writeBookmarkQueue, writeBookmarkPoint, dates, readMedia, writeMedia, clearMedia };
 }
 export type MobileStore = ReturnType<typeof createStore>;
 export type HistoryWork = Work & { watchedAt: number; pointKind: string | null; pointValue: number | null };

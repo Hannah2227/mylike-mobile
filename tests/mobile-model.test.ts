@@ -39,7 +39,11 @@ test('cancelled short drags and opposite flicks do not advance; malformed prefer
   equal(swipeStep(12, 1200, 390), 0); equal(swipeStep(-95, 900, 390), 0);
   equal(swipeStep(-20, -560, 390), 1); equal(swipeStep(20, 560, 390), -1);
   equal(swipeStep(-90, 0, 390), 1); equal(swipeStep(90, 0, 390), -1);
-  deepEqual(parsePreferences('{"rate":100,"auto":true,"clear":false}'), { rate: 1, auto: true, clear: false });
+  deepEqual(parsePreferences('{"rate":100,"auto":true,"clear":false}'), { rate: 1, auto: true, clear: false, channel: 'recommendation', warm: true });
+  deepEqual(parsePreferences('{"channel":"likes"}').channel, 'likes');
+  deepEqual(parsePreferences('{"channel":"unknown"}').channel, 'recommendation');
+  equal(parsePreferences('{"warm":false}').warm, false);
+  equal(parsePreferences('{"warm":"no"}').warm, true);
 });
 
 test('the native queue query reads all 10000 works, deduplicates sources, and honors local overrides', () => {

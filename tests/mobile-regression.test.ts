@@ -46,12 +46,13 @@ test('desktop v2/v3 decoding, actual SQL import, source duplicates, folders and 
   try {
     await store.importCollection(likes()); equal(await store.duplicateCount(likes()), 2); equal(await store.duplicateCount(favorites()), 0);
     await store.importCollection(favorites()); deepEqual(await store.counts(), { all: 3, likes: 2, favorites: 2 });
-    deepEqual(await store.queueIds({ source: 'all' }), [B, A, C]);
+    // 「全部」按抖音真实顺序：喜欢清单的名次在前（A=0、B=1），收藏没有名次，垫在最后。
+    deepEqual(await store.queueIds({ source: 'all' }), [A, B, C]);
     deepEqual(await store.queueIds({ source: 'all', search: '%' }), [A]);
     deepEqual(await store.queueIds({ source: 'all', search: '作者乙' }), [C]);
     deepEqual(await store.queueIds({ source: 'all', filter: 'gallery' }), [B, C]);
     deepEqual(await store.queueIds({ source: 'all', period: { year: 2026, month: 5 } }), [A]);
-    deepEqual(await store.queueIds({ source: 'all', period: { year: 2026 } }), [B, A]);
+    deepEqual(await store.queueIds({ source: 'all', period: { year: 2026 } }), [A, B]);
     deepEqual(await store.queueIds({ source: 'all', period: 'unknown' }), [C]);
     deepEqual(await store.queueIds({ source: 'favorites', folderId: travel }), [A]);
     equal((await store.folders()).find(folder => folder.id === empty)?.count, 0);

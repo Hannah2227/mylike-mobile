@@ -10,6 +10,12 @@ export function feedChrome(height: number, safe: { top: number; bottom: number; 
   return { top: safe.top, bottom, captionBottom: bottom + 20, toolbarBottom: bottom + 20 + 44 + 17 + gap, gap, left: Math.max(12, safe.left), right: Math.max(7, safe.right) };
 }
 export type MediaSize = { width: number; height: number };
+// 横屏判定：宽大于高才算横屏，方形和竖屏都不出「全屏观看」。
+// 尺寸还没拿到时先当横屏（按钮先出），等真实尺寸到了再纠正——宁可先出一个，也别把能横的视频漏掉。
+export function isLandscapeSize(size?: MediaSize) {
+  if (!size || !Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) return true;
+  return size.width > size.height;
+}
 export const MAX_PORTRAIT_ZOOM = 1.12;
 export function feedFooterHeight(safeBottom: number) { return 50 + Math.max(8, safeBottom); }
 export function mediaAreaHeight(height: number, safeBottom: number, footer: number, clear: boolean) { return Math.max(0, height - (clear ? 0 : Math.max(safeBottom, footer))); }

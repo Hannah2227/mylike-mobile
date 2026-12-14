@@ -1,5 +1,5 @@
 import { useEvent, useEventListener } from 'expo';
-import { useVideoPlayer, VideoView } from 'expo-video';
+import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ActivityIndicator, Image, Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
@@ -9,17 +9,21 @@ import { mediaHeaders, MediaUnavailableError, type MediaResult } from '../douyin
 import { forgetMedia, loadPlaybackMedia, peekMedia, rememberMediaCover } from './media-cache';
 import type { Point, Work } from './model';
 import { useMobile } from './context';
-import { neighborPages, pageTranslation, videoFit, type MediaSize } from './layout';
+import { isLandscapeSize, neighborPages, pageTranslation, videoFit, type MediaSize } from './layout';
 import { hasPreloadHeadroom, type FeedPlayback } from './playback';
 import { createEarlyStallProbe, createFrameProbe } from './frame-metrics';
 
-export type MediaControl = { id: string; retry: () => void; seek: ((seconds: number) => void) | null; silence?: () => void };
-export type MediaInfo = { id: string; work: Work | null; data: MediaResult | null; error: string; unavailable?: boolean; photos: number; hasLive: boolean; musicUnavailable: boolean; livePhase: 'none' | 'loading' | 'ready' | 'failed' };
-export const MediaSlot = memo(function MediaSlot({ id, current, active, preload, preloadRequest, moving, retained, paused, boosted, rate, point, photo, photoX, width, height, allowZoom, revision, control, videoPlayback, onInfo, onTime, onReady, onVisual, onBufferReady, onEnd, onPause }: {
-  id: string; current: boolean; active: boolean; preload: boolean; preloadRequest: number; moving: boolean; retained: boolean; paused: boolean; boosted: boolean; rate: number;
+export type MediaControl = { id: string; retry: () => void; seek: ((seconds: number) => void) | null; silence?: () => void; fullscreen?: () => void };
+export type MediaInfo = { id: string; work: Work | null; data: MediaResult | null; error: string; unavailable?: boolean; photos: number; hasLive: boolean; musicUnavailable: boolean; livePhase: 'none' | 'loading' | 'ready' | 'failed'; landscape: boolean };
+export const MediaSlot = memo(function MediaSlot({ id, current, active, preload, preloadRequest, retained, paused, boosted, rate, point, photo, photoX, width, height, allowZoom, revision, control, videoPlayback, surfaceToken = 0, liveOff = false, onInfo, onTime, onReady, onVisual, onBufferReady, onEnd, onPause, onFullscreen, onPlayer }: {
+  id: string; current: boolean; active: boolean; preload: boolean; preloadRequest: number; retained: boolean; paused: boolean; boosted: boolean; rate: number;
   point: Point | null; photo: number; photoX: SharedValue<number>; width: number; height: number; allowZoom: boolean; revision: number; control: RefObject<MediaControl | null>; videoPlayback: FeedPlayback;
+  surfaceToken?: number;
+  // 横屏页自己会播实况：这里让开画面和声音，但配乐照旧，别把背景乐一起掐掉。
+  liveOff?: boolean;
   onInfo: (info: MediaInfo) => void; onTime: (id: string, seconds: number, duration: number, force: boolean) => void;
   onReady: (id: string) => void; onVisual: (id: string, ready: boolean) => void; onBufferReady: (id: string) => void; onEnd: () => boolean; onPause: () => void;
+  onFullscreen?: (player: VideoPlayer) => void; onPlayer?: (player: VideoPlayer | null) => void;
 }) {
   const { store } = useMobile(); const { work: readWork } = store; const [work, setWork] = useState<Work | null>(null); const [data, setData] = useState<MediaResult | null>(() => peekMedia(id));
   const [error, setError] = useState<{ message: string; unavailable: boolean } | null>(null); const [attempt, setAttempt] = useState(0); const [candidate, setCandidate] = useState(0);
@@ -30,28 +34,34 @@ export const MediaSlot = memo(function MediaSlot({ id, current, active, preload,
   const preloadFailed = useRef(false);
   const stopMusic = useRef<(() => void) | null>(null); const stopClip = useRef<(() => void) | null>(null);
   const needed = active || retained || preload;
-  const preparedVideo = useRef(false);
   useEffect(() => { let mounted = true; void readWork(id).then(value => { if (mounted) setWork(value); }).catch(() => { if (mounted) setWork(null); }); return () => { mounted = false; }; }, [id, revision, attempt]);
   useEffect(() => {
     if (!needed || data) return;
     const abort = new AbortController(); setError(null);
-    void loadPlaybackMedia(id, abort.signal).then(value => { if (!abort.signal.aborted) setData(value); })
+    void loadPlaybackMedia(id, abort.signal, store).then(value => { if (!abort.signal.aborted) setData(value); })
       .catch(failure => {
         if (abort.signal.aborted) return;
         preloadFailed.current = !currentRole.current;
         setError({ message: failure instanceof Error ? failure.message : '无法取得作品详情。', unavailable: failure instanceof MediaUnavailableError });
       });
     return () => abort.abort();
-  }, [id, needed, data, attempt]);
+  }, [id, needed, data, attempt, store]);
   useEffect(() => { if (data) rememberMediaCover(data, store.updateCover); }, [data, store]);
   useLayoutEffect(() => { setLiveFailed(false); setLivePhase('none'); }, [photo]);
   const retry = useCallback(() => { stopMusic.current?.(); stopClip.current?.(); forgetMedia(id); setData(null); setError(null); setCandidate(0); setMusicUnavailable(false); setLiveFailed(false); setAttempt(n => n + 1); }, [id]);
-  const commands = useMemo<MediaControl>(() => ({ id, retry, seek: seconds => videoPlayback.seek(id, seconds), silence: () => { stopMusic.current?.(); stopClip.current?.(); } }), [id, retry, videoPlayback]);
+  // 横屏视频的「全屏观看」：把这一页的播放器交给横屏页（同一个播放器换一块画面），进度和声音都不断。
+  const [player, setPlayer] = useState<VideoPlayer | null>(null);
+  const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(null);
+  const reportSize = useCallback((value: { width: number; height: number } | undefined) => {
+    setVideoSize(previous => !value ? null : previous && previous.width === value.width && previous.height === value.height ? previous : value);
+  }, []);
+  const commands = useMemo<MediaControl>(() => ({ id, retry, seek: seconds => videoPlayback.seek(id, seconds), silence: () => { stopMusic.current?.(); stopClip.current?.(); }, fullscreen: () => { if (player) onFullscreen?.(player); } }), [id, retry, videoPlayback, player, onFullscreen]);
   useLayoutEffect(() => {
     if (!current) return;
     control.current = commands;
+    onPlayer?.(player);
     return () => { if (control.current === commands) control.current = null; };
-  }, [current, commands, control]);
+  }, [current, commands, control, player, onPlayer]);
   const album = data && 'images' in data ? data : null;
   const frame = album?.images[Math.max(0, Math.min(photo, album.images.length - 1))];
   const uri = data && 'candidates' in data ? data.candidates[candidate] : undefined;
@@ -66,8 +76,8 @@ export const MediaSlot = memo(function MediaSlot({ id, current, active, preload,
     if (preloadRequest && preload && !current && failure) retry();
   }, [preloadRequest, preload, current, failure, retry]);
   useEffect(() => { if (current && active && preloadFailed.current && failure) { preloadFailed.current = false; setError(null); setCandidate(0); setAttempt(value => value + 1); } }, [current, active, failure]);
-  const keepVideo = Boolean(uri) && (active || retained || preload && (!moving || preparedVideo.current));
-  useLayoutEffect(() => { preparedVideo.current = keepVideo; }, [keepVideo]);
+  // 邻页一旦被允许预热就把播放器挂上：让它自己准备首帧，滑过去时不用再等解码。
+  const keepVideo = Boolean(uri) && (active || retained || preload);
   const visual = useMemo(() => ({}), [album, uri, keepVideo]);
   const [rendered, setRendered] = useState<object | null>(null);
   const hasFrame = rendered === visual;
@@ -78,22 +88,23 @@ export const MediaSlot = memo(function MediaSlot({ id, current, active, preload,
     return () => onVisual(id, false);
   }, [hasFrame, id, onVisual]);
   useLayoutEffect(() => {
-    onInfo({ id, work, data, error: failure, unavailable, photos: album?.images.length ?? 1, hasLive: Boolean(frame?.liveCandidates.length) && !liveFailed, musicUnavailable, livePhase });
-  }, [id, work, data, failure, unavailable, album, frame, liveFailed, musicUnavailable, livePhase, onInfo]);
+    onInfo({ id, work, data, error: failure, unavailable, photos: album?.images.length ?? 1, hasLive: Boolean(frame?.liveCandidates.length) && !liveFailed, musicUnavailable, livePhase, landscape: isLandscapeSize(videoSize ?? undefined) });
+  }, [id, work, data, failure, unavailable, album, frame, liveFailed, musicUnavailable, livePhase, videoSize, onInfo]);
   useEffect(() => { if (current && (hasFrame || failure)) onReady(id); }, [current, hasFrame, failure, id, onReady]);
   const clipFailed = useCallback(() => setLiveFailed(true), []);
   const musicFailed = useCallback(() => setMusicUnavailable(true), []);
   return <View style={[StyleSheet.absoluteFill, styles.surface]}>
     {uri && keepVideo && <Video key={uri} id={id} uri={uri} current={current} active={active}
-      width={width} height={height} sourceSize={size} allowZoom={allowZoom} position={lastTime} videoPlayback={videoPlayback} onTime={onTime} onFrame={showFrame} onBufferReady={onBufferReady} onEnd={onEnd} onPause={onPause} onFailure={() => { if (!currentRole.current) preloadFailed.current = true; setCandidate(n => n === candidate ? n + 1 : n); }} />}
-    {album && <Gallery id={id} images={album.images} photo={photo} width={width} x={photoX} current={current} active={active} retained={retained}
+      width={width} height={height} sourceSize={size} allowZoom={allowZoom} position={lastTime} videoPlayback={videoPlayback} surfaceToken={surfaceToken} onSize={reportSize} onPlayer={setPlayer} onTime={onTime} onFrame={showFrame} onBufferReady={onBufferReady} onEnd={onEnd} onPause={onPause} onFailure={() => { if (!currentRole.current) preloadFailed.current = true; setCandidate(n => n === candidate ? n + 1 : n); }} />}
+    {album && <Gallery id={id} images={album.images} photo={photo} width={width} x={photoX} current={current} active={active} retained={retained} liveOff={liveOff}
       paused={paused} boosted={boosted} rate={rate} stopClip={stopClip} onReady={showFrame} onUnavailable={clipFailed} onPhase={setLivePhase} />}
     {album && current && needed && album.musicCandidates.length > 0 && <GalleryMusic key={id} candidates={album.musicCandidates} enabled={active && !paused} stopMusic={stopMusic} onUnavailable={musicFailed} />}
   </View>;
 });
-function Video({ id, uri, current, active, width, height, sourceSize, allowZoom, position, videoPlayback, onTime, onFrame, onBufferReady, onEnd, onPause, onFailure }: {
+function Video({ id, uri, current, active, width, height, sourceSize, allowZoom, position, videoPlayback, surfaceToken, onSize, onPlayer, onTime, onFrame, onBufferReady, onEnd, onPause, onFailure }: {
   id: string; uri: string; current: boolean; active: boolean;
   width: number; height: number; sourceSize?: MediaSize; allowZoom: boolean; position: RefObject<number>; videoPlayback: FeedPlayback;
+  surfaceToken: number; onSize?: (value: { width: number; height: number } | undefined) => void; onPlayer?: (player: VideoPlayer | null) => void;
   onTime: (id: string, seconds: number, duration: number, force: boolean) => void;
   onFrame: () => void; onBufferReady: (id: string) => void; onEnd: () => boolean; onPause: () => void; onFailure: () => void;
 }) {
@@ -108,7 +119,12 @@ function Video({ id, uri, current, active, width, height, sourceSize, allowZoom,
   const metadata = useEvent(player, 'sourceLoad');
   const track = useEvent(player, 'videoTrackChange', { videoTrack: player.videoTrack });
   const size = sourceSize ?? track.videoTrack?.size ?? metadata?.availableVideoTracks[0]?.size;
+  // 横屏判定用真实播放轨道的尺寸（详情里的尺寸可能和实际播出来的不一致，会把能横的视频漏掉）。
+  const realSize = track.videoTrack?.size ?? metadata?.availableVideoTracks[0]?.size ?? sourceSize;
   const fit = videoFit(width, height, size, allowZoom);
+  // 把真实画面尺寸报上去：宽大于高才算横屏，方形和竖屏不出「全屏观看」；尺寸还没到就先出，拿到再纠正。
+  useEffect(() => { onSize?.(realSize); }, [realSize?.width, realSize?.height, onSize]);
+  useEffect(() => { onPlayer?.(player); return () => { onPlayer?.(null); }; }, [player, onPlayer]);
   const attachment = useMemo(() => ({}), [player]);
   const attached = useRef<object | null>(null);
   const [renderedFrame, setRenderedFrame] = useState<object | null>(null);
@@ -155,7 +171,11 @@ function Video({ id, uri, current, active, width, height, sourceSize, allowZoom,
     else stallProbe?.interrupt(player.currentTime, player.bufferedPosition, player.status === 'loading');
   });
   useEventListener(player, 'playToEnd', () => {
-    if (videoPlayback.end(player) && !onEnd()) onPause();
+    if (!videoPlayback.owns(player)) return;
+    if (videoPlayback.looping()) return;
+    // 交给 feed 决定翻下一条；翻不出去就原地重播，不能停在片尾黑屏等暂停。
+    if (onEnd()) { videoPlayback.end(player); return; }
+    if (!videoPlayback.replay(id)) onPause();
   });
   useEffect(() => { if (status === 'error') callbacks.current.onFailure(); }, [status]);
   useEffect(() => {
@@ -165,7 +185,7 @@ function Video({ id, uri, current, active, width, height, sourceSize, allowZoom,
   }, [active, status, presented]);
 
   return <>
-    <VideoView player={player} nativeControls={false} contentFit={fit} surfaceType="textureView" allowsVideoFrameAnalysis={false} style={[StyleSheet.absoluteFill, styles.surface]}
+    <VideoView key={surfaceToken} player={player} nativeControls={false} contentFit={fit} surfaceType="textureView" allowsVideoFrameAnalysis={false} style={[StyleSheet.absoluteFill, styles.surface]}
       onFirstFrameRender={() => {
         if (attached.current !== attachment) return;
         frameProbe?.frame(); setRenderedFrame(attachment); onFrame();
@@ -183,9 +203,9 @@ function PhotoSlot({ index, x, width, current, children }: { index: number; x: S
   const style = useAnimatedStyle(() => ({ transform: [{ translateX: current ? pageTranslation(x.value, index, width) : 0 }] }));
   return <Animated.View style={[StyleSheet.absoluteFill, styles.surface, style]}>{children}</Animated.View>;
 }
-function Gallery({ id, images, photo, width, x, current, active, retained, paused, boosted, rate, stopClip, onReady, onUnavailable, onPhase }: {
+function Gallery({ id, images, photo, width, x, current, active, retained, liveOff = false, paused, boosted, rate, stopClip, onReady, onUnavailable, onPhase }: {
   id: string; images: Extract<MediaResult, { images: unknown }>['images']; photo: number; width: number; x: SharedValue<number>;
-  current: boolean; active: boolean; retained: boolean; paused: boolean; boosted: boolean; rate: number; stopClip: RefObject<(() => void) | null>;
+  current: boolean; active: boolean; retained: boolean; liveOff?: boolean; paused: boolean; boosted: boolean; rate: number; stopClip: RefObject<(() => void) | null>;
   onReady: () => void; onUnavailable: () => void;
   onPhase: (phase: 'loading' | 'ready' | 'failed') => void;
 }) {
@@ -197,7 +217,7 @@ function Gallery({ id, images, photo, width, x, current, active, retained, pause
   return <View style={[StyleSheet.absoluteFill, styles.surface]}>
     {slots.map(index => <PhotoSlot key={index} index={index} x={x} width={width} current={current}>
       <Picture candidates={images[index].candidates} onLoad={index === selected ? onReady : undefined} />
-      {current && index === selected && (active || retained) && images[index].liveCandidates.length > 0 && <LiveClip key={`${id}:${index}`} candidates={images[index].liveCandidates}
+      {current && index === selected && (active || retained) && !liveOff && images[index].liveCandidates.length > 0 && <LiveClip key={`${id}:${index}`} candidates={images[index].liveCandidates}
         playing repeat paused={!active || paused} rate={boosted ? 2 : rate} stopVideo={stopClip} showDiagnostic={false}
         poster={<Picture candidates={images[index].candidates} />} onUnavailable={onUnavailable} onPhase={onPhase} />}
     </PhotoSlot>)}

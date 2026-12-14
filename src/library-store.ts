@@ -1,4 +1,4 @@
-import { librarySchema, duplicateCount as countImportedDuplicates, mergeLibrary as mergeImportedLibrary } from './library-data';
+import { librarySchema, duplicateCount as countImportedDuplicates, mergeLibrary as mergeImportedLibrary, mirrorLibrary as mirrorImportedLibrary, clearSource as clearImportedSource } from './library-data';
 import { openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
 import type { LibraryFilter, LibraryFolder, LibraryImport, LibrarySource, LibraryWork } from './library-format';
 import { publicationBounds, type PublicationPeriod } from './library-period';
@@ -48,6 +48,14 @@ export async function duplicateCount(file: LibraryImport, db?: SQLiteDatabase): 
 
 export async function mergeLibrary(file: LibraryImport, db?: SQLiteDatabase): Promise<void> {
   return mergeImportedLibrary(file, db ?? await openLibrary());
+}
+
+export async function mirrorLibrary(file: LibraryImport, db?: SQLiteDatabase): Promise<void> {
+  return mirrorImportedLibrary(file, db ?? await openLibrary());
+}
+
+export async function clearSource(source: LibrarySource, db?: SQLiteDatabase): Promise<void> {
+  return clearImportedSource(source, db ?? await openLibrary());
 }
 
 function libraryFilter({ source, folderId, search, filter, period }: LibraryScope) {

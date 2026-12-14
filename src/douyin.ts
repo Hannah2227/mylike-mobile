@@ -13,7 +13,7 @@ export const mediaHeaders = {
 
 type RecordValue = Record<string, unknown>;
 type Presentation = {
-  author?: string; authorAvatar?: string; authorSecUid?: string;
+  author?: string; authorAvatar?: string; authorSecUid?: string; publishedAt?: number;
   statistics?: { likes?: number; comments?: number; favorites?: number; shares?: number };
 };
 type VideoResult = Presentation & {
@@ -28,7 +28,7 @@ type VideoResult = Presentation & {
 type GalleryResult = Presentation & {
   id: string;
   title: string;
-  images: { candidates: string[]; liveCandidates: string[] }[];
+  images: { candidates: string[]; size?: { width: number; height: number }; liveCandidates: string[]; duration?: number }[];
   musicCandidates: string[];
   coverUrl?: string;
   author?: string;
@@ -128,7 +128,39 @@ export function parseMediaDetail(body: string, id: string): MediaResult {
   for (const [key, field] of [['likes','digg_count'],['comments','comment_count'],['favorites','collect_count'],['shares','share_count']] as const) {
     const value = counts?.[field]; if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) statistics[key] = value;
   }
-  const common = { id, title, ...(author && { author }), ...(authorAvatar && { authorAvatar }), ...(authorSecUid && { authorSecUid }), ...(Object.keys(statistics).length && { statistics }) };
+  const createTime = typeof detail.create_time === 'number' && Number.isFinite(detail.create_time) && detail.create_time > 0 ? Math.round(detail.create_time) : undefined;
+  const musicInfo = object(detail.music);
+  const matchedSound = object(musicInfo?.matched_pgc_sound);
+  const musicCandidates = mediaUrls(
+    object(musicInfo?.play_url)?.url_list, musicInfo?.url_list, object(matchedSound?.play_url)?.url_list,
+  );
+  const common = { id, title, ...(author && { author }), ...(authorAvatar && { authorAvatar }), ...(authorSecUid && { authorSecUid }), ...(createTime && { publishedAt: createTime }), ...(Object.keys(statistics).length && { statistics }) };
+  // 「文章」类作品（media_type 43 / aweme_type 163）没有可播的时长，只会给一张封面和一段正文，
+  // 按视频处理就是纯黑屏，这里当成单张图集来显示：封面 + 文章标题和正文。
+  const articleInfo = object(detail.article_info);
+  if (articleInfo) {
+    const articleVideo = object(detail.video);
+    const coverList = mediaUrls(
+      object(articleVideo?.cover)?.url_list,
+      object(articleVideo?.origin_cover)?.url_list,
+      object(articleVideo?.dynamic_cover)?.url_list,
+    );
+    if (coverList.length) {
+      const heading = displayText(articleInfo.article_title) || '';
+      let body = '';
+      const raw = typeof articleInfo.article_content === 'string' ? articleInfo.article_content : '';
+      if (raw) {
+        try {
+          const parsed = object(JSON.parse(raw));
+          body = displayText(parsed?.markdown) || displayText(parsed?.long_article_abstract) || '';
+        } catch { body = ''; }
+      }
+      const cleaned = body.replace(/^#{1,6}\s*/gm, '').replace(/\*\*/g, '').replace(/\n{3,}/g, '\n\n').trim();
+      const text = [heading.trim(), cleaned].filter(Boolean).join('\n');
+      // 文章也带配乐（detail.music），以前这里写死空数组，背景音乐就永远不响。
+      return { ...common, ...(text ? { title: text } : {}), images: [{ candidates: coverList, liveCandidates: [] }], musicCandidates, coverUrl: coverList[0] };
+    }
+  }
   const video = object(detail.video);
   const videoCover = firstCover(object(video?.cover)?.url_list, object(video?.origin_cover)?.url_list);
   if (Array.isArray(detail.images) && detail.images.length > 0) {
@@ -138,8 +170,16 @@ export function parseMediaDetail(body: string, id: string): MediaResult {
       const video = object(image?.video);
       const displayUrls = object(image?.display_image)?.url_list;
       coverUrl ??= firstCover(image?.url_list, displayUrls);
+      // 接口没有「每张图停留多久」这种字段：图片项里只有实况片段的 video.duration，单位是毫秒。
+      const imageMs = typeof image?.duration === 'number' ? image.duration : 0;
+      const videoMs = typeof video?.duration === 'number' ? video.duration : 0;
+      const duration = Math.min(30_000, imageMs > 0 ? (imageMs < 60 ? imageMs * 1000 : imageMs) : videoMs);
+      // 每张图的原始宽高：图集要不要给「全屏观看」就看当前这张是不是横的。
+      const size = videoSize(image) ?? videoSize(object(image?.display_image));
       return {
         candidates: mediaUrls(image?.url_list, displayUrls),
+        ...(size && { size }),
+        ...(duration > 0 && { duration }),
         liveCandidates: mediaUrls(
           object(video?.play_addr_h264)?.url_list,
           object(video?.play_addr)?.url_list,
@@ -152,11 +192,6 @@ export function parseMediaDetail(body: string, id: string): MediaResult {
     });
     if (!images.some((image) => image.candidates.length))
       throw new MediaUnavailableError('已取到图集详情，但没有可用的 HTTPS 图片地址。');
-    const music = object(detail.music);
-    const matchedSound = object(music?.matched_pgc_sound);
-    const musicCandidates = mediaUrls(
-      object(music?.play_url)?.url_list, music?.url_list, object(matchedSound?.play_url)?.url_list,
-    );
     return { ...common, images, musicCandidates, ...(coverUrl && { coverUrl }) };
   }
   const candidates = mediaUrls(object(video?.play_addr_h264)?.url_list, object(video?.play_addr)?.url_list);
@@ -204,3 +239,4 @@ export async function resolveMedia(id: string, signal?: AbortSignal): Promise<Me
 export function redactMediaUrls(message: string): string {
   return message.replace(/https?:\/\/[^\s"'<>]+/gi, '[媒体地址]').slice(0, 300);
 }
+

@@ -93,6 +93,24 @@ export function createFeedPlayback() {
       if (!owner && selection?.id === id && players.get(id)?.player === player) reconcile();
     },
     owns(player: Player) { return owner?.player === player; },
+    looping() { return Boolean(selection?.loop); },
+    // 片尾翻不出去时（手势没落定、列表末尾、邻页首帧没来）原地重播，别把画面钉在暂停态。
+    replay(id: string) {
+      const entry = players.get(id);
+      if (!entry || selection?.id !== id || !selection.playing) return false;
+      const { player, position } = entry;
+      if (owner && owner !== entry) stop();
+      if (finished === entry) finished = undefined;
+      entry.ended = false; entry.started = true;
+      position.current = 0;
+      player.currentTime = 0;
+      if (player.loop !== selection.loop) player.loop = selection.loop;
+      owner = entry;
+      player.muted = false;
+      player.play();
+      if (player.playbackRate !== selection.rate) player.playbackRate = selection.rate;
+      return true;
+    },
     seek(id: string, seconds: number) {
       const entry = players.get(id);
       if (!entry || selection?.id !== id || !Number.isFinite(seconds)) return;
@@ -120,8 +138,12 @@ export type FeedPlayback = ReturnType<typeof createFeedPlayback>;
 // Avoid a redundant seek when a prepared item is already near its bookmark.
 export function resumeSeekTarget(saved: number, current: number, duration: number): number | null {
   const wanted = Number.isFinite(saved) ? Math.max(0, saved) : 0;
-  const target = Number.isFinite(duration) && duration > 0 ? Math.min(wanted, Math.max(0, duration - 0.05)) : wanted;
-  if (Number.isFinite(duration) && duration > 0 && current >= duration - 0.005) return target;
+  const total = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  // 上次正好停在片尾（或记录比时长还长）：从 0 重新开始，否则一进来就“播完”，
+  // 看上去像播放失败，还会立刻被自动连播翻走。
+  if (total > 0 && wanted >= total - 1) return current > 0.5 ? 0 : null;
+  const target = total > 0 ? Math.min(wanted, Math.max(0, total - 0.05)) : wanted;
+  if (total > 0 && current >= total - 0.005) return target;
   return Number.isFinite(current) && Math.abs(current - target) <= 0.12 ? null : target;
 }
 
