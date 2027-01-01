@@ -1,16 +1,19 @@
-// A skip changes the pager's three-page window, not the persisted queue.
-export function buildPlaybackWindow(ids: string[], skipped: ReadonlySet<string>) {
-  if (!skipped.size) return { ids, toQueue: null, fromId: null };
-  const available: string[] = [];
-  const toQueue: number[] = [];
-  const fromId = new Map<string, number>();
-  ids.forEach((id, position) => {
-    if (skipped.has(id)) return;
-    fromId.set(id, available.length);
-    available.push(id);
-    toQueue.push(position);
-  });
-  return { ids: available, toQueue, fromId };
+// Keep pager positions local after a skip. Only the next two and previous
+// one are needed by the pager and the link prefetcher.
+export function buildPlaybackWindow(ids: string[], skipped: ReadonlySet<string>, index: number) {
+  if (!skipped.size || !ids[index] ||
+      (!skipped.has(ids[index - 1]) && !skipped.has(ids[index + 1]) && !skipped.has(ids[index + 2]))) {
+    return { ids, index, toQueue: null };
+  }
+  const positions = [index];
+  for (let i = index - 1; i >= 0; i--) {
+    if (!skipped.has(ids[i])) { positions.unshift(i); break; }
+  }
+  const center = positions.length - 1;
+  for (let i = index + 1; i < ids.length && positions.length < center + 3; i++) {
+    if (!skipped.has(ids[i])) positions.push(i);
+  }
+  return { ids: positions.map(i => ids[i]), index: center, toQueue: positions };
 }
 
 export function windowPages(index: number, count: number) {
@@ -36,4 +39,20 @@ export function windowDuration(remaining: number, height: number, changingPage: 
   const maxDuration = changingPage ? 40 : 64;
   const distanceRatio = Math.abs(remaining) / Math.max(1, height);
   return Math.max(16, Math.min(maxDuration, distanceRatio * maxDuration));
+}
+
+export function galleryStep(index: number, count: number, auto: boolean, hasNext: boolean) {
+  if (count < 1) return null;
+  if (index + 1 < count) return index + 1;
+  if (auto && hasNext) return 'next' as const;
+  return count > 1 ? 0 : null;
+}
+
+// A delayed gesture stays bound to the original work and direction. A skip
+// may change the destination before the first frame arrives.
+export function pendingPage(request: { from: string; direction: 1 | -1 } | null,
+  ids: readonly string[], index: number, frames: Record<string, boolean>) {
+  if (!request || request.from !== ids[index]) return null;
+  const page = index + request.direction;
+  return ids[page] && frames[ids[page]] ? page : null;
 }

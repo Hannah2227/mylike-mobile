@@ -1,8 +1,8 @@
+import { clearMediaCache } from './media-cache';
 import * as DocumentPicker from 'expo-document-picker';
-import { File, Paths } from 'expo-file-system';
+import { File, FileMode, Paths } from 'expo-file-system';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import { decodeLibrary, MAX_LIBRARY_BYTES } from '../library-format';
+import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { defaultPreferences, parsePreferences, type Preferences, type Work } from './model';
 import { createMobileStore, type MobileStore } from './store';
 import { validName } from './local-data';
@@ -33,8 +33,17 @@ export function MobileProvider({ children }: { children: ReactNode }) {
 }
 function AccountProvider({ children, account, accounts, switchAccount, addAccount, renameAccount, initialTab }: { children: ReactNode; account: LocalAccount; accounts: LocalAccount[]; switchAccount: (id: string) => Promise<void>; addAccount: (label: string) => Promise<void>; renameAccount: (id: string, label: string) => Promise<void>; initialTab: 'home' | 'me' }) {
   const store = useMemo(() => createMobileStore(account.database), [account.database]);
-  const { clearLibrary, duplicateCount, importCollection, mark, readState, resetLocal, undoSaved, writeState } = store;
+  const { clearLibrary, importFile, mark, readState, resetLocal, undoSaved, writeState } = store;
   const [revision, setRevision] = useState(0); const [importing, setImporting] = useState(false);
+  const cancelImport = useRef(false);
+  const committing = useRef(false);
+  const [preview, setPreview] = useState<{ text: string; answer: (accepted: boolean) => void } | null>(null);
+  function cancel() {
+    if (committing.current) return;
+    cancelImport.current = true;
+    preview?.answer(false);
+  }
+  const [progress, setProgress] = useState<number | null>(null);
   const [importVersion, setImportVersion] = useState(0);
   const [preferences, set] = useState(defaultPreferences); const [ready, setReady] = useState(false);
   const busy = useRef(false);
@@ -54,7 +63,7 @@ function AccountProvider({ children, account, accounts, switchAccount, addAccoun
     await resetLocal(kind); markVersions.current.clear(); setNotice(null);
     setMarks(previous => Object.fromEntries(Object.entries(previous).map(([id, flags]) => { const next = { ...flags }; if (kind === 'likes' || kind === 'all') delete next.liked; if (kind === 'favorites' || kind === 'all') delete next.saved; return [id, next]; }))); changed();
   }, [changed]);
-  const clear = useCallback(async () => { await clearLibrary(); markVersions.current.clear(); setMarks({}); setNotice(null); changed(); setEpoch(v => v + 1); }, [changed]);
+  const clear = useCallback(async () => { await clearLibrary(); clearMediaCache(); markVersions.current.clear(); setMarks({}); setNotice(null); changed(); setEpoch(v => v + 1); }, [changed]);
   const setPreferences = useCallback(async (patch: Partial<Preferences>) => {
     const next = { ...preferencesRef.current, ...patch }; preferencesRef.current = next; set(next);
     try { await writeState('preferences', next); return true; } catch { Alert.alert('设置未保存', '当前设置仍有效，重启后可能恢复旧值。'); return false; }
@@ -74,27 +83,70 @@ function AccountProvider({ children, account, accounts, switchAccount, addAccoun
   }, [changed, groupsChanged]);
   const pick = useCallback(async () => {
     if (busy.current) return false;
-    busy.current = true; setImporting(true); let file: File | undefined;
+    busy.current = true; cancelImport.current = false; committing.current = false; setImporting(true); let file: File | undefined;
     try {
       const selected = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
       if (selected.canceled) return false;
       const asset = selected.assets[0]; file = new File(asset.uri);
-      if (!file.exists || Math.max(file.size, asset.size ?? 0) > MAX_LIBRARY_BYTES) throw new Error('无法读取清单，或文件超过 64 MiB。');
-      const library = decodeLibrary(await file.text()); const duplicate = await duplicateCount(library);
-      const accepted = await new Promise<boolean>(resolve => Alert.alert('导入清单', `当前本机账号：${account.label}\n${library.sourceLabel}\n导出时间：${new Date(library.exportedAt).toLocaleString()}\n共 ${library.works.length} 条，新增 ${library.works.length - duplicate} 条，重复 ${duplicate} 条\n收藏夹 ${library.folders.length} 个\n本机喜欢和收藏修改会保留。`, [
-        { text: '取消', style: 'cancel', onPress: () => resolve(false) }, { text: '导入', onPress: () => resolve(true) },
-      ], { cancelable: false }));
-      if (!accepted) return false;
-      await importCollection(library);
+      if (!file.exists || !file.size) throw new Error('无法读取清单，请先将文件下载到本机。');
+      const size = file.size;
+      const handle = file.open(FileMode.ReadOnly);
+      setProgress(0);
+      async function* chunks() {
+        let offset = 0;
+        while (offset < size) {
+          const bytes = await handle.readBytes(Math.min(256 * 1024, size - offset));
+          if (cancelImport.current) throw new Error('已取消导入');
+          if (!bytes.length) throw new Error('文件读取中断，请确认清单已完整下载。');
+          yield bytes;
+          if (cancelImport.current) throw new Error('已取消导入');
+          offset += bytes.length;
+          setProgress(Math.floor(offset * 100 / size));
+        }
+      }
+      try {
+        const accepted = await importFile(chunks(), library => new Promise<boolean>(answer => {
+          if (cancelImport.current) return answer(false);
+          setPreview({ answer: accepted => {
+            if (committing.current) return;
+            committing.current = accepted;
+            setPreview(null);
+            answer(accepted);
+          }, text: [
+            '当前本机账号：' + account.label, library.sourceLabel,
+            '导出时间：' + new Date(library.exportedAt).toLocaleString(),
+            '共 ' + library.count + ' 条，新增 ' + library.added + ' 条，重复 ' + (library.count - library.added) + ' 条',
+            '收藏夹 ' + library.folders + ' 个', '本机喜欢和收藏修改会保留。',
+          ].join('\n') });
+        }));
+        if (!accepted) return false;
+      } finally { try { handle.close(); } catch { /* The transaction already finished. */ } }
       setImportVersion(version => version + 1);
       changed(); return true;
-    } catch (error) { Alert.alert('导入未完成', error instanceof Error ? error.message : '请重试，原有内容库已保留。'); return false; }
+    } catch (error) { if (!cancelImport.current) Alert.alert('导入未完成', error instanceof Error ? error.message : '请重试，原有内容库已保留。'); return false; }
     finally {
       if (file?.uri.startsWith(Paths.cache.uri.replace(/\/?$/, '/'))) { try { file.delete(); } catch { /* Only the picker cache copy. */ } }
-      busy.current = false; setImporting(false);
+      busy.current = false; setPreview(null); setProgress(null); setImporting(false);
     }
-  }, [changed, account.label]);
+  }, [changed, account.label, importFile]);
   return <Context.Provider value={{ store, accountId: account.id, accounts, switchAccount: changeAccount, addAccount: createAccount, initialTab, revision, changed, importing, importVersion, pick, preferences, setPreferences, ready, marks, setMark, epoch, nickname, rename, reset, clear, groupsChanged }}>{children}
+    <Modal transparent visible={progress !== null} onRequestClose={cancel}>
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#0009' }}>
+        <View style={{ backgroundColor: '#252733', borderRadius: 16, padding: 24, gap: 14 }}>
+          {preview ? <>
+            <Text style={{ color: '#fff', fontWeight: '600', fontSize: 17 }}>导入清单</Text>
+            <Text style={{ color: '#fff', lineHeight: 23 }}>{preview.text}</Text>
+          </> : <>
+            <ActivityIndicator color="#fff" />
+            <Text style={{ color: '#fff' }}>正在处理清单 {progress}%</Text>
+          </>}
+          <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 32 }}>
+            <Pressable accessibilityRole="button" hitSlop={10} disabled={progress === 100 && !preview} onPress={cancel}><Text style={{ color: '#ccc' }}>取消</Text></Pressable>
+            {preview && <Pressable accessibilityRole="button" hitSlop={10} onPress={() => preview.answer(true)}><Text style={{ color: '#ff8ca5' }}>导入</Text></Pressable>}
+          </View>
+        </View>
+      </View>
+    </Modal>
     {notice && <View pointerEvents="box-none" style={styles.noticeArea}><View style={styles.notice}><Text style={{ color: '#fff', flex: 1 }}>{notice.text}</Text>{notice.action && <Pressable accessibilityRole="button" onPress={notice.action} hitSlop={12}><Text style={{ color: '#ff8ca5' }}>撤销</Text></Pressable>}</View></View>}
   </Context.Provider>;
 }

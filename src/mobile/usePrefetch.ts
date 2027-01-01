@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { loadMedia, rememberMediaCover } from './media-cache';
+import { loadPlaybackMedia, rememberMediaCover } from './media-cache';
 import { prefetchIds } from './motion';
 import { useMobile } from './context';
 
@@ -17,7 +17,7 @@ export function usePrefetch(ids: string[] | undefined, index: number, enabled: b
       while (!abort.signal.aborted && cursor < queue.length) {
         const id = queue[cursor++];
         try {
-          const media = await loadMedia(id, abort.signal);
+          const media = await loadPlaybackMedia(id, abort.signal, store);
           if (!abort.signal.aborted) rememberMediaCover(media, store.updateCover);
         } catch { /* Visible slots own retry and error presentation. */ }
       }

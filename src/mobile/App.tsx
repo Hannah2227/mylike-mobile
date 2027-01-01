@@ -16,8 +16,6 @@ import { feedFooterHeight } from './layout';
 import { MoreScreen } from './MoreScreen';
 import { SwipeBack } from './SwipeBack';
 import { MeScreen } from './MeScreen';
-import { syncLibrary } from './sync-engine';
-import { readSyncSettings } from './sync-settings';
 
 type PlaybackQueue = { session: Session; scope: Scope; title: string };
 type Routes = { Main: undefined; Work: PlaybackQueue; Search: undefined; More: undefined; History: undefined; Settings: undefined };
@@ -26,24 +24,8 @@ const navigationTheme = { ...DarkTheme, colors: { ...DarkTheme.colors, backgroun
 const swipeOptions = { fullScreenGestureEnabled: true, gestureEnabled: true, fullScreenGestureShadowEnabled: false, animationMatchesGesture: true };
 export default function MobileApp() {
   return <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.background }}><SafeAreaProvider style={{ flex: 1, backgroundColor: colors.background }}><MobileProvider>
-    <AutoSync /><RootNavigator />
+    <RootNavigator />
   </MobileProvider></SafeAreaProvider></GestureHandlerRootView>;
-}
-// 启动后静默同步：只在开启自动同步、且能发现电脑时动作，失败不打扰。
-function AutoSync() {
-  const { store, changed } = useMobile();
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void (async () => {
-        const settings = await readSyncSettings();
-        if (!settings.enabled) return;
-        const result = await syncLibrary(store);
-        if (result.status === 'synced') changed();
-      })().catch(() => undefined);
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, [store]);
-  return null;
 }
 function RootNavigator() {
   const { epoch } = useMobile();
@@ -54,14 +36,7 @@ function RootNavigator() {
 function Main({ navigation }: NativeStackScreenProps<Routes, 'Main'>) {
   const insets = useSafeAreaInsets(); const focused = useIsFocused();
   const { preferences, ready, pick, importing, importVersion, store, initialTab } = useMobile(); const { counts } = store;
-  const [tab, setTab] = useState<'home' | 'me'>(initialTab); const [channel, setChannel] = useState<HomeChannel>(preferences.channel); const [overlay, setOverlay] = useState(false);
-  // 偏好设置是异步读取的：就绪后只对齐一次，之后用户在频道栏的切换不再被覆盖。
-  const channelApplied = useRef(false);
-  useEffect(() => {
-    if (!ready || channelApplied.current) return;
-    channelApplied.current = true;
-    setChannel(preferences.channel);
-  }, [ready, preferences.channel]);
+  const [tab, setTab] = useState<'home' | 'me'>(initialTab); const [channel, setChannel] = useState<HomeChannel>('recommendation'); const [overlay, setOverlay] = useState(false);
   const [temporaryClear, setTemporaryClear] = useState(false);
   // 双指捏放带出来的清屏：也要让底部导航让位，画面才真的铺满。
   const [pinchClear, setPinchClear] = useState(false);
@@ -73,7 +48,7 @@ function Main({ navigation }: NativeStackScreenProps<Routes, 'Main'>) {
   const [queueBackUsed, setQueueBackUsed] = useState(false);
   // 从「我」点进去之前停在哪个频道：退回来要回到原来的频道，不能永远落在「全部」。
   const channelRef = useRef(channel); channelRef.current = channel;
-  const returnChannel = useRef<HomeChannel>(preferences.channel);
+  const returnChannel = useRef<HomeChannel>('recommendation');
   const open = useCallback<OpenQueue>((session, scope, title) => navigation.push('Work', { session, scope, title }), [navigation]);
   const playOnHome = useCallback<OpenQueue>((session, scope, title) => {
     const queue = session.index > 0 ? { ...session, ids: session.ids.slice(session.index), index: 0 } : session;
@@ -108,7 +83,7 @@ function Main({ navigation }: NativeStackScreenProps<Routes, 'Main'>) {
     <View collapsable={false} pointerEvents="box-none" style={styles.main}>
       <View style={[StyleSheet.absoluteFill, { display: tab === 'home' ? 'flex' : 'none' }]}><FeedScreen key={feedKey}
         channel={channel} initial={selectedQueue?.session} scope={selectedQueue?.scope} title={selectedQueue?.title}
-        sessionKey={sessionKey} visible={tab === 'home'} onChannel={selectHomeChannel} onChoosePlaylist={() => setTab('me')}
+        sessionKey={sessionKey} visible={tab === 'home'} onChannel={selectHomeChannel} onSearch={search} onChoosePlaylist={() => setTab('me')}
         onBack={selectedQueue && !queueBackUsed ? () => { setQueueBackUsed(true); setHomeQueue(null); setChannel(returnChannel.current); setTab('me'); } : undefined}
         bottomInset={clear || pinchClear ? 0 : footerHeight} onImport={() => void importList()} onOpen={open} onOverlay={setOverlay} onTemporaryClear={setTemporaryClear} onClearScreen={setPinchClear} onFullscreen={setFullscreen} /></View>
       <SafeAreaView pointerEvents={tab === 'me' ? 'auto' : 'none'} accessibilityElementsHidden={tab !== 'me'} importantForAccessibility={tab === 'me' ? 'auto' : 'no-hide-descendants'} edges={['top','left','right']} style={[StyleSheet.absoluteFill, { bottom: footerHeight, opacity: tab === 'me' ? 1 : 0, zIndex: tab === 'me' ? 1 : -1 }]}><MeScreen visible={tab === 'me' && focused} onOpen={playOnHome} onImport={() => void importList()} onSearch={search} onMore={() => navigation.navigate('More')} /></SafeAreaView>
@@ -142,9 +117,8 @@ function Search({ navigation }: NativeStackScreenProps<Routes, 'Search'>) {
   return <SwipeBack onBack={() => navigation.goBack()}><SafeAreaView edges={['top','bottom','left','right']} style={ui.screen}><StatusBar barStyle="light-content" hidden={false} /><LibraryScreen searchOnly visible={focused} onBack={() => navigation.goBack()} onOpen={open} onImport={() => { void pick(); }} /></SafeAreaView></SwipeBack>;
 }
 function More({ navigation }: NativeStackScreenProps<Routes, 'More'>) {
-  const { pick } = useMobile(); const focused = useIsFocused();
-  const open = useCallback<OpenQueue>((session, scope, title) => navigation.push('Work', { session, scope, title }), [navigation]);
-  return <SwipeBack onBack={() => navigation.goBack()}><SafeAreaView edges={['top','bottom','left','right']} style={ui.screen}><StatusBar barStyle="light-content" hidden={false} /><MoreScreen visible={focused} onBack={() => navigation.goBack()} onOpen={open} onImport={() => { void pick(); }} onManage={page => navigation.navigate(page === 'history' ? 'History' : 'Settings')} /></SafeAreaView></SwipeBack>;
+  const { pick } = useMobile();
+  return <SwipeBack onBack={() => navigation.goBack()}><SafeAreaView edges={['top','bottom','left','right']} style={ui.screen}><StatusBar barStyle="light-content" hidden={false} /><MoreScreen onBack={() => navigation.goBack()} onImport={() => { void pick(); }} onManage={page => navigation.navigate(page === 'history' ? 'History' : 'Settings')} /></SafeAreaView></SwipeBack>;
 }
 const styles = StyleSheet.create({
   main: { flex: 1 },

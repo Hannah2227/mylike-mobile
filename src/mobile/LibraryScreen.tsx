@@ -13,10 +13,13 @@ import { FolderSheet } from './FolderSheet';
 import { gridCellWidth } from './layout';
 import { AuthorProfile } from './AuthorProfile';
 import Animated, { useAnimatedScrollHandler, type AnimatedRef, type SharedValue } from 'react-native-reanimated';
+import { ActionSheet } from './ActionSheet';
 import { MyProfile } from './MyProfile';
 import { headerCollapse } from './motion';
 import type { Folder } from './local-data';
 import { meColors as c } from './me-theme';
+
+const mediaTypes = [['all', '全部类型'], ['video', '视频'], ['gallery', '图集']] as const;
 
 export type OpenQueue = (session: Session, scope: Scope, title: string) => void;
 export type LibraryPagerState = { page: number; enabled: boolean; list: AnimatedRef<FlatList<Work>>; offsets: SharedValue<number[]>; collapses: SharedValue<number[]>; leader: SharedValue<number>; headerY: SharedValue<number>; header: number; viewport: number; onDrag: () => void; onMetrics: (height: number) => void; onHorizontalLock: (locked: boolean) => void };
@@ -37,6 +40,7 @@ export function LibraryScreen({ visible = true, onOpen, onImport, searchOnly, on
   const coverRevision = useSyncExternalStore(store.subscribeCovers, store.coverRevision);
   const [measuredWidth, setMeasuredWidth] = useState(0); const cardWidth = gridCellWidth(measuredWidth || width);
   const [localSource, setSource] = useState<Source>('all'); const source = collection ?? localSource; const [draft, setDraft] = useState(''); const [query, setQuery] = useState('');
+  const [typeOpen, setTypeOpen] = useState(false);
   const [filter, setFilter] = useState<LibraryFilter>('all'); const [period, setPeriod] = useState<PublicationPeriod>(null);
   const [folder, setFolder] = useState<LibraryFolder | null>(null); const [folderOpen, setFolderOpen] = useState(false); const [periodOpen, setPeriodOpen] = useState(false);
   const [terms, setTerms] = useState<string[]>([]);
@@ -115,6 +119,23 @@ export function LibraryScreen({ visible = true, onOpen, onImport, searchOnly, on
         </Pressable>;
       })}
     </ScrollView><IconButton name="folder-open-outline" label="管理收藏夹" size={20} color={c.secondary} onPress={() => setFolderOpen(true)} /></View>}
+    {pager ? <View style={styles.toolbar}>
+      <Pressable accessibilityRole="button" accessibilityLabel="筛选作品类型" accessibilityState={{ expanded: typeOpen }} onPress={() => setTypeOpen(true)} style={styles.dropdown}>
+        <Text numberOfLines={1} style={[styles.dropdownText, filter !== 'all' && styles.highlight]}>{mediaTypes.find(([key]) => key === filter)?.[1]}</Text>
+        <Ionicons name="chevron-down" size={13} color={filter === 'all' ? c.muted : c.accentText} />
+      </Pressable>
+      <View style={styles.separator} />
+      <Pressable accessibilityRole="button" accessibilityLabel={`按年月筛选，当前${publicationLabel(period)}`} onPress={() => setPeriodOpen(true)} style={styles.dropdown}>
+        <Text numberOfLines={1} style={[styles.dropdownText, Boolean(period) && styles.highlight]}>{publicationLabel(period)}</Text>
+        <Ionicons name="chevron-down" size={13} color={period ? c.accentText : c.muted} />
+      </Pressable>
+      <View style={{ flex: 1 }} />
+      <Pressable accessibilityRole="button" accessibilityLabel={`随机播放，${total} 条作品`} disabled={playDisabled} onPress={() => void open()}
+        style={({ pressed }) => [styles.shuffle, playDisabled && styles.disabled, pressed && styles.pressed]}>
+        <Ionicons name="shuffle" size={19} color={c.accentText} />
+        <Text style={styles.shuffleText}>{starting ? '准备中…' : '随机播放'}</Text>
+      </Pressable>
+    </View> : <>
     <View style={styles.filters}><View style={styles.segmented}>{([['all','全部'],['video','视频'],['gallery','图集']] as const).map(([key, label]) => <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: filter === key }} hitSlop={{ top: 3, bottom: 3 }} onPress={() => setFilter(key)} style={({ pressed }) => [styles.filter, filter === key && styles.filterSelected, pressed && styles.pressed]}><Text style={[styles.filterText, filter === key && styles.filterSelectedText]}>{label}</Text></Pressable>)}</View>
       <Pressable accessibilityRole="button" accessibilityLabel={`按年月筛选，当前${publicationLabel(period)}`} accessibilityState={{ selected: Boolean(period) }} onPress={() => setPeriodOpen(true)} style={({ pressed }) => [styles.date, Boolean(period) && styles.dateSelected, pressed && styles.pressed]}>
         <Ionicons name="calendar-outline" size={15} color={period ? c.accentText : c.muted} /><Text numberOfLines={1} style={[styles.dateText, Boolean(period) && styles.dateTextSelected]}>{publicationLabel(period)}</Text>
@@ -122,6 +143,7 @@ export function LibraryScreen({ visible = true, onOpen, onImport, searchOnly, on
     <View style={styles.queueRow}><Text numberOfLines={1} style={styles.total}>{loading ? '正在读取…' : `${total.toLocaleString()} 条作品`}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="随机播放" accessibilityState={{ disabled: playDisabled }} disabled={playDisabled} onPress={() => void open()} style={({ pressed }) => [styles.playAction, playDisabled && styles.disabled, pressed && styles.pressed]}><Ionicons name="shuffle" size={16} color="#fff" /><Text style={styles.playText}>{starting ? '准备中…' : '随机播放'}</Text></Pressable>
     </View>
+    </>}
     {error && <Pressable onPress={() => { setRefresh(v => v + 1); }}><Text style={ui.error}>{error}</Text></Pressable>}
   </View>;
   return <View style={ui.screen} onLayout={event => { if (event.nativeEvent.layout.width > 0) setMeasuredWidth(event.nativeEvent.layout.width); }}>
@@ -130,6 +152,13 @@ export function LibraryScreen({ visible = true, onOpen, onImport, searchOnly, on
       initialNumToRender={15} maxToRenderPerBatch={9} windowSize={5} keyboardShouldPersistTaps="handled" onScroll={pager ? scroll : undefined} scrollEnabled={pager ? pager.enabled : true} scrollEventThrottle={16} onScrollBeginDrag={pager?.onDrag} onContentSizeChange={(_, height) => pager?.onMetrics(height)} bounces={!pager} nestedScrollEnabled contentContainerStyle={pager ? { minHeight: pager.viewport + pager.header } : undefined}
       renderItem={({ item, index }) => <Card work={item} width={cardWidth} last={index % 3 === 2} onPress={() => void open(item.id)} />}
       ListEmptyComponent={loading ? <ActivityIndicator color="#fff" style={{ padding: 30 }} /> : <View style={styles.empty}><View style={styles.emptyIcon}><Ionicons name={query || filter !== 'all' || period || folder ? 'search-outline' : 'albums-outline'} size={30} color={c.muted} /></View><Text style={styles.emptyTitle}>{query || filter !== 'all' || period || folder ? '没有匹配的作品' : '尚无内容，先导入一份清单'}</Text>{onImport && <Button title="导入清单" selected style={styles.importButton} onPress={onImport} />}</View>} />
+    {typeOpen && <ActionSheet visible title="作品类型" onClose={() => setTypeOpen(false)}>
+      <View>{mediaTypes.map(([key, label]) => <Pressable key={key} accessibilityRole="radio" accessibilityState={{ checked: filter === key }}
+        style={styles.typeOption} onPress={() => { setFilter(key); setTypeOpen(false); }}>
+        <Text style={[styles.optionText, filter === key && styles.highlight]}>{label}</Text>
+        {filter === key && <Ionicons name="checkmark" size={21} color={c.accentText} />}
+      </Pressable>)}</View>
+    </ActionSheet>}
     {periodOpen && <PublicationSheet scope={dateScope} loadDates={loadDates} onClose={() => setPeriodOpen(false)} onApply={value => { setPeriod(value); setPeriodOpen(false); }} />}
     {folderOpen && <FolderSheet manage onClose={() => setFolderOpen(false)} />}
 
@@ -138,7 +167,16 @@ export function LibraryScreen({ visible = true, onOpen, onImport, searchOnly, on
 }
 const styles = StyleSheet.create({
   topbar: { height: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 },
-  folderRow: { flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 8, paddingTop: 12 }, folderTabs: { gap: 8, paddingVertical: 5 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', minHeight: 54, paddingHorizontal: 16, gap: 12 },
+  dropdown: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44, flexShrink: 1 },
+  dropdownText: { color: c.secondary, fontSize: 13, flexShrink: 1, fontVariant: ['tabular-nums'] },
+  separator: { width: StyleSheet.hairlineWidth, height: 12, backgroundColor: '#ffffff30' },
+  shuffle: { flexDirection: 'row', minHeight: 44, alignItems: 'center', gap: 5 },
+  shuffleText: { fontSize: 13, fontWeight: '600', color: c.accentText },
+  highlight: { color: c.accentText },
+  typeOption: { minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  optionText: { color: c.text, fontSize: 16 },
+  folderRow: { flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 8, paddingTop: 4 }, folderTabs: { gap: 8, paddingVertical: 5 },
   folderTab: { minHeight: 34, maxWidth: 220, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 17, backgroundColor: c.soft, borderWidth: 1, borderColor: c.line, flexDirection: 'row', alignItems: 'center', gap: 6 },
   folderSelected: { backgroundColor: c.accentSoft, borderColor: '#fc2f5633' }, folderText: { flexShrink: 1, color: c.secondary, fontSize: 12 }, folderCount: { color: c.muted, fontSize: 11, fontVariant: ['tabular-nums'] }, folderSelectedText: { color: c.accentText, fontWeight: '600' },
   searchRow: { marginHorizontal: 16, borderRadius: 14, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, flexDirection: 'row', alignItems: 'center', paddingLeft: 12 }, search: { flex: 1, height: 44, color: c.text, fontSize: 14, marginLeft: 8 },

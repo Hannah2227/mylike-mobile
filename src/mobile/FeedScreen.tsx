@@ -13,13 +13,13 @@ import { mediaHeaders } from '../douyin';
 import { useMobile } from './context';
 import { LibraryScreen, type OpenQueue } from './LibraryScreen';
 import { MediaSlot, type MediaControl, type MediaInfo } from './Media';
-import { homeChannels, homeSessionKey, rates, swipeStep, warmupAllowed, type HomeChannel, type Scope, type Session } from './model';
+import { homeChannels, homeSessionKey, rates, swipeStep, type HomeChannel, type Scope, type Session } from './model';
 import { SeekRail } from './SeekRail';
 
 import { FolderSheet } from './FolderSheet';
 import { feedChrome, isLandscapeSize, mediaAreaHeight } from './layout';
 import { LandscapePlayer } from './LandscapePlayer';
-import { loadPlaybackMedia } from './media-cache';
+import { findLandscape, loadPlaybackMedia } from './media-cache';
 import { Button, IconButton, ui } from './ui';
 import { useSession } from './useSession';
 import type { PagerGesture, PagerHandle } from './player-types';
@@ -28,8 +28,7 @@ import { ActionSheet } from './ActionSheet';
 import { ShareActions } from './WorkActions';
 import { usePrefetch } from './usePrefetch';
 import { createFeedPlayback } from './playback';
-import { buildPlaybackWindow } from './window-paging';
-import { useWifiConnected } from './network';
+import { buildPlaybackWindow, galleryStep, pendingPage } from './window-paging';
 
 type Side = 'feed' | 'author';
 type AlbumFrame = { candidates: string[]; size?: { width: number; height: number }; liveCandidates: string[]; duration?: number };
@@ -43,9 +42,9 @@ function QueueRow({ id, index, active, onPress }: { id: string; index: number; a
   useEffect(() => { let alive = true; void readWork(id).then(value => { if (alive && value) setTitle(value.title || id); }).catch(() => {}); return () => { alive = false; }; }, [id]);
   return <Pressable onPress={onPress} accessibilityState={{ selected: active }} style={[styles.queueItem, active && { backgroundColor: '#49313e' }]}><Text numberOfLines={1} style={ui.text}>{index + 1} · {title}</Text></Pressable>;
 }
-export function FeedScreen({ channel, visible = true, initial, scope: suppliedScope, sessionKey, title, bottomInset = 0, onChannel, onChoosePlaylist, onImport, onOpen, onBack, onOverlay, onTemporaryClear, onClearScreen, onFullscreen }: {
+export function FeedScreen({ channel, visible = true, initial, scope: suppliedScope, sessionKey, title, bottomInset = 0, onChannel, onSearch, onChoosePlaylist, onImport, onOpen, onBack, onOverlay, onTemporaryClear, onClearScreen, onFullscreen }: {
   channel?: HomeChannel; visible?: boolean; initial?: Session; scope?: Scope; sessionKey?: string; title?: string; bottomInset?: number;
-  onChannel?: (value: HomeChannel) => void; onChoosePlaylist?: () => void; onImport: () => void; onOpen: OpenQueue; onBack?: () => void; onOverlay?: (value: boolean) => void; onTemporaryClear?: (value: boolean) => void; onClearScreen?: (value: boolean) => void; onFullscreen?: (value: boolean) => void;
+  onSearch?: () => void; onChannel?: (value: HomeChannel) => void; onChoosePlaylist?: () => void; onImport: () => void; onOpen: OpenQueue; onBack?: () => void; onOverlay?: (value: boolean) => void; onTemporaryClear?: (value: boolean) => void; onClearScreen?: (value: boolean) => void; onFullscreen?: (value: boolean) => void;
 }) {
   const window = useWindowDimensions(); const insets = useSafeAreaInsets(); const focused = useIsFocused();
   const [viewport, setViewport] = useState({ width: 0, height: 0 }); const width = viewport.width || window.width; const height = viewport.height;
@@ -67,19 +66,23 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const choosePlaylist = channel && channel !== 'recommendation' ? onChoosePlaylist : undefined;
   const [moving, setMoving] = useState(false); const mounted = useRef(true);
   const movingRef = useRef(false); const deferredTime = useRef<{ id: string; seconds: number; duration: number } | null>(null);
+  const videoPlayback = useMemo(() => createFeedPlayback(__DEV__ ? value => console.info('[MyLike handoff]', value) : undefined), []);
   const motion = useCallback((value: boolean) => {
     if (!mounted.current) return;
+    if (!value) videoPlayback.cancelPreview();
     movingRef.current = value; deferWrites(value); setMoving(value);
     if (!value) { const pending = deferredTime.current; deferredTime.current = null; if (pending?.id === idRef.current) setTime(previous => ({ seconds: pending.seconds, duration: pending.duration > 0 ? pending.duration : previous.duration })); }
-  }, [deferWrites]);
+  }, [deferWrites, videoPlayback]);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; deferWrites(false); }; }, [deferWrites]);
   const queueIds = session?.ids ?? emptyQueue;
   const id = queueIds[session?.index ?? 0] ?? ''; const idRef = useRef(id); idRef.current = id;
   const [unavailable, setUnavailable] = useState<{ version: number; ids: ReadonlySet<string> } | null>(null);
   const skipped = unavailable?.version === version ? unavailable.ids : noSkippedWorks;
-  const swipeQueue = useMemo(() => buildPlaybackWindow(queueIds, skipped), [queueIds, skipped]);
-  const pageIndex = swipeQueue.fromId?.get(id) ?? session?.index ?? 0;
+  const queueIndex = session?.index ?? 0;
+  const swipeQueue = useMemo(() => buildPlaybackWindow(queueIds, skipped, queueIndex), [queueIds, skipped, queueIndex]);
+  const pageIndex = swipeQueue.index;
   const playbackWindow = useRef(swipeQueue); playbackWindow.current = swipeQueue;
+  const frames = useSharedValue<Record<string, boolean>>({});
   const visualFrames = useRef<Record<string, boolean>>({});
   const [frameState, setFrameState] = useState<Record<string, boolean>>({});
   const [frameRequest, setFrameRequest] = useState<{ from: string; target: string; direction: -1 | 1; request: number; auto: boolean } | null>(null);
@@ -88,9 +91,16 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (pendingTimer.current) clearTimeout(pendingTimer.current); }, []);
   const requestFrame = useCallback((from: string, target: string, direction: -1 | 1, auto: boolean) => {
-    if (from !== idRef.current || visualFrames.current[target]) return;
+    if (from !== idRef.current) return;
     setFrameRequest({ from, target, direction, auto, request: ++requestNumber.current });
   }, []);
+  const cancelWait = useCallback(() => {
+    const ended = pendingAuto.current;
+    pendingAuto.current = null;
+    if (pendingTimer.current) clearTimeout(pendingTimer.current);
+    setFrameRequest(null);
+    if (ended === idRef.current && ended) videoPlayback.replay(ended);
+  }, [videoPlayback]);
   const waitForGestureFrame = useCallback((from: string, target: string, direction: -1 | 1) => {
     if (pendingAuto.current === from) pendingAuto.current = null;
     requestFrame(from, target, direction, false);
@@ -99,8 +109,8 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
     if (!mounted.current || Boolean(visualFrames.current[workId]) === shown) return;
     const next = { ...visualFrames.current };
     if (shown) next[workId] = true; else delete next[workId];
-    visualFrames.current = next; setFrameState(next);
-  }, []);
+    visualFrames.current = next; frames.value = next; setFrameState(next);
+  }, [frames]);
   const playbackStateId = useRef(id);
   const [side, setSide] = useState<Side>('feed'); const [prepared, setPrepared] = useState(false);
   const [info, setInfo] = useState<MediaInfo>(emptyInfo); const [paused, setPaused] = useState(false); const [edgeHeld, setEdgeHeld] = useState(false); const [seeking, setSeeking] = useState(false); const [pinching, setPinching] = useState(false);
@@ -117,19 +127,17 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   // 文案展开、图集浏览页
   const [descMode, setDescMode] = useState<'none' | 'up' | 'down'>('none'); const [viewer, setViewer] = useState(false);
   const viewerList = useRef<FlatList<AlbumFrame> | null>(null);
-  const [, setBufferReadyId] = useState('');
+  const [bufferReadyId, setBufferReadyId] = useState('');
   const [comments, setComments] = useState(false); const [panel, setPanel] = useState<'options' | 'queue' | 'share' | null>(null); const [avatarFailed, setAvatarFailed] = useState(false);
   const [commentsClosing, setCommentsClosing] = useState(false); const [commentCloseRequest, setCommentCloseRequest] = useState(0);
   const [groupId, setGroupId] = useState<string | null>(null);
   // 横屏观看页：盖在 feed 之上，画面用当前页的同一个播放器。播完只跳横屏视频，中间的竖屏直接跳过。
+  const [landscapeRequest, setLandscapeRequest] = useState<1 | -1 | null>(null);
   const [landscapeOpen, setLandscapeOpen] = useState(false); const [landscapePlayer, setLandscapePlayer] = useState<VideoPlayer | null>(null);
   const [landscapePoster, setLandscapePoster] = useState<string | undefined>(undefined); const [landscapeSwitching, setLandscapeSwitching] = useState(false);
-  const [landscapeNext, setLandscapeNext] = useState<{ index: number; id: string; cover?: string } | null>(null);
-  const [landscapePrev, setLandscapePrev] = useState<{ index: number; id: string; cover?: string } | null>(null);
+  const landscapeCursor = useRef(new Map<number, number>());
   const [surfaceToken, setSurfaceToken] = useState(0);
   const landscapeOpenRef = useRef(false); landscapeOpenRef.current = landscapeOpen;
-  const landscapeNextRef = useRef(landscapeNext); landscapeNextRef.current = landscapeNext;
-  const landscapePrevRef = useRef(landscapePrev); landscapePrevRef.current = landscapePrev;
   const landscapeSwitchingRef = useRef(false); landscapeSwitchingRef.current = landscapeSwitching;
   const landscapeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const openLandscape = useCallback((player: VideoPlayer) => { setLandscapePoster(undefined); setLandscapeSwitching(false); setLandscapePlayer(player); setLandscapeOpen(true); }, []);
@@ -138,53 +146,41 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const followLandscapePlayer = useCallback((player: VideoPlayer | null) => { if (landscapeOpenRef.current) { setLandscapePlayer(player); setLandscapeSwitching(false); } }, []);
   const closeLandscape = useCallback(() => {
     if (landscapeTimer.current) { clearTimeout(landscapeTimer.current); landscapeTimer.current = null; }
-    setLandscapeOpen(false); setLandscapePlayer(null); setLandscapePoster(undefined); setLandscapeSwitching(false);
+    setLandscapeRequest(null); setLandscapeOpen(false); setLandscapePlayer(null); setLandscapePoster(undefined); setLandscapeSwitching(false);
     // 横屏页把播放器的画面输出抢走了：回到 feed 时让原页面重新挂一次画面，不然是黑的。
     setSurfaceToken(token => token + 1);
   }, []);
   useEffect(() => () => { if (landscapeTimer.current) clearTimeout(landscapeTimer.current); }, []);
   // 横屏页里换片子（播完自动、或上下滑手动）：只换横屏作品，中间的竖屏跳过。
   // 先把横屏页的画面摘掉、换成目标封面再跳，旧播放器被回收时不会还挂在画面上，也不黑屏。
-  const jumpLandscape = useCallback((direction: 1 | -1) => {
+  const switchLandscape = useCallback((target: { index: number; cover?: string }) => {
     if (!landscapeOpenRef.current || landscapeSwitchingRef.current || landscapeTimer.current) return false;
-    const target = direction === 1 ? landscapeNextRef.current : landscapePrevRef.current;
-    if (!target) return false;
     setLandscapePoster(target.cover); setLandscapeSwitching(true);
     landscapeTimer.current = setTimeout(() => { landscapeTimer.current = null; moveTo(target.index); }, 60);
     return true;
   }, [moveTo]);
-  // 「能横屏的作品」：视频看真实画面尺寸；图集只要有一张横图就算（进去后按当前张显示）。
-  // 横屏页上下滑、播完接着走，都只认这一类，竖屏作品一律跳过。
-  const isLandscapeWork = (data: Awaited<ReturnType<typeof loadPlaybackMedia>>) => {
-    if ('candidates' in data) return isLandscapeSize(data.size);
-    if ('images' in data) return data.images.some(image => image.size ? isLandscapeSize(image.size) : false);
-    return false;
-  };
-  // 横屏页开着时，往前、往后各找一条能横屏的作品（竖屏的跳过）。上滑看下一条、下滑回上一条，播完也用它。
-  useEffect(() => {
-    if (!landscapeOpen) { setLandscapeNext(null); setLandscapePrev(null); return; }
-    const queue = queueIds; const at = session?.index ?? 0;
-    let alive = true; const abort = new AbortController();
-    const scan = async (from: number, step: 1 | -1) => {
-      for (let index = from, count = 0; index >= 0 && index < queue.length && count < 20; index += step, count++) {
-        const workId = queue[index];
-        if (skipped.has(workId)) continue;
-        try {
-          const data = await loadPlaybackMedia(workId, abort.signal, store);
-          if (!alive) return null;
-          if (isLandscapeWork(data)) return { index, id: workId, cover: data.coverUrl };
-        } catch { /* 取不到详情就先当它不是横屏，继续往后找 */ }
-      }
-      return null;
-    };
-    void (async () => {
-      const [next, previous] = await Promise.all([scan(at + 1, 1), scan(at - 1, -1)]);
-      if (!alive) return;
-      setLandscapeNext(next); setLandscapePrev(previous);
-    })();
-    return () => { alive = false; abort.abort(); };
-  }, [landscapeOpen, queueIds, session?.index, skipped, store]);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
+  const jumpLandscape = useCallback((direction: 1 | -1) => {
+    if (!landscapeOpenRef.current || landscapeSwitchingRef.current || landscapeTimer.current) return;
+    setLandscapeRequest(direction);
+  }, []);
+  useEffect(() => { landscapeCursor.current.clear(); }, [id, version, landscapeOpen]);
+  useEffect(() => {
+    if (!landscapeRequest) return;
+    if (!landscapeOpen || !visible || !focused || !foreground || importing) { setLandscapeRequest(null); return; }
+    const abort = new AbortController();
+    const step = landscapeRequest;
+    const start = landscapeCursor.current.get(step) ?? queueIndex + step;
+    void findLandscape(queueIds, start, step, skipped, abort.signal,
+      workId => loadPlaybackMedia(workId, abort.signal, store)).then(({ target, resume }) => {
+      if (abort.signal.aborted) return;
+      setLandscapeRequest(null);
+      if (target) switchLandscape(target);
+      else if (resume >= 0 && resume < queueIds.length) landscapeCursor.current.set(step, resume);
+      else landscapeCursor.current.delete(step);
+    });
+    return () => abort.abort();
+  }, [landscapeOpen, queueIds, queueIndex, skipped, store, landscapeRequest, switchLandscape, visible, focused, foreground, importing]);
   const x = useSharedValue(0); const photoX = useSharedValue(0); const mediaHeight = useSharedValue(height); const heart = useSharedValue(0);
   // 长文案展开：画面往上让出一块，文案铺在下面（不盖在画面上，像抖音详情页那样）。
   const descHeight = descMode === 'down' ? Math.round(Math.min(playbackHeight * 0.46, 520)) : 0;
@@ -193,15 +189,14 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const [settledMediaKey, setSettledMediaKey] = useState('');
   const allowZoom = !comments && settledMediaKey === mediaLayoutKey;
   const pager = useRef<PagerHandle | null>(null); const control = useRef<MediaControl | null>(null);
-  const videoPlayback = useMemo(createFeedPlayback, []);
   const commitPlayback = useCallback((page: number) => {
     const { ids, toQueue } = playbackWindow.current;
     const workId = ids[page];
     if (!workId || workId === idRef.current) return;
-    videoPlayback.select(null);
     control.current?.silence?.();
+    videoPlayback.select({ id: workId, playing: true, rate: preferences.rate, loop: !preferences.auto });
     moveTo(toQueue?.[page] ?? page);
-  }, [videoPlayback, moveTo]);
+  }, [videoPlayback, moveTo, preferences.rate, preferences.auto]);
   const current = info.id === id ? info : previews[id] ?? emptyInfo;
   const requestedPhoto = photoPage?.id === id ? photoPage.index : session?.point?.kind === 'gallery' ? session.point.value : 0;
   const photo = current.data && 'images' in current.data ? Math.max(0, Math.min(current.photos - 1, requestedPhoto)) : requestedPhoto;
@@ -244,16 +239,22 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   useLayoutEffect(() => () => videoPlayback.select(null), [videoPlayback]);
   boostActive.current = interactive && !pinching;
   // 取链要比首帧早：当前页详情一到就开始预热相邻作品，别等画面出来才排队。
-  const wifi = useWifiConnected();
-  // 移动预热开关：开着就 Wi-Fi 和移动网络都预热；关着只认 Wi-Fi，移动网络按需加载。
-  const warm = warmupAllowed(preferences.warm, wifi);
-  const canPrefetch = warm && playing && Boolean(current.data) && !current.error;
+  const canPrefetch = !landscapeOpen && playing && Boolean(current.data) && !current.error;
   const nextId = swipeQueue.ids[pageIndex + 1]; const previousId = swipeQueue.ids[pageIndex - 1];
   const requestedFrame = frameRequest?.from === id ? frameRequest : null;
   const requestedTarget = requestedFrame?.direction === 1 ? nextId : requestedFrame ? previousId : undefined;
+  const lastVisible = useRef(id);
+  const previousVideo = useRef('');
+  useLayoutEffect(() => {
+    if (lastVisible.current !== id) { previousVideo.current = lastVisible.current; lastVisible.current = id; }
+  }, [id]);
+  const retainPrevious = !landscapeOpen && (lastVisible.current === previousId || previousVideo.current === previousId);
   const nativeWarmId = requestedTarget ?? nextId ?? previousId;
-  const canWarmVideo = warm && playing && Boolean(current.data) && !current.error;
+  const canWarmVideo = !landscapeOpen && playing && (Boolean(requestedTarget) || Boolean(current.error) ||
+    (readyId === id && (gallery || bufferReadyId === id || Boolean(frameState[id]))));
   const attemptedSkip = requestedFrame !== null && skipped.has(requestedFrame.target);
+  const waitingForNeighbor = playing && requestedTarget && !frameState[requestedTarget];
+  const neighborError = requestedTarget && previews[requestedTarget]?.error;
   const noPlayableNeighbor = playing && attemptedSkip && !requestedTarget;
   usePrefetch(swipeQueue.ids, pageIndex, interactive && !pinching && canPrefetch);
   useEffect(() => { if (!playing) suspend(); }, [playing, suspend]);
@@ -271,7 +272,15 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
     photoHeld.current = '';
     setDescMode('none'); setViewer(false);
   }, [id]);
-  useLayoutEffect(() => setFrameRequest(null), [id, version]);
+  useLayoutEffect(() => {
+    pendingAuto.current = null;
+    if (pendingTimer.current) clearTimeout(pendingTimer.current);
+    setFrameRequest(null);
+  }, [id, version]);
+  useEffect(() => {
+    if (requestedFrame && (!interactive || landscapeOpen || pinching || panel || viewer ||
+        (requestedFrame.auto && (paused || !preferences.auto || descMode !== 'none' || photoHeld.current === id)))) cancelWait();
+  }, [requestedFrame, interactive, landscapeOpen, pinching, panel, viewer, paused, preferences.auto, descMode, id, photo, cancelWait]);
   useEffect(() => { const subscription = AppState.addEventListener('change', state => {
     setForeground(state === 'active');
     if (state !== 'active') { videoPlayback.select(null); setEdgeHeld(false); setBoostLocked(false); setBoostTarget(false); setPinching(false); exitPinchClear(); }
@@ -285,8 +294,12 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   const receiveInfo = useCallback((value: MediaInfo) => {
     setPreviews(previous => Object.fromEntries([...Object.entries(previous).filter(([key]) => key !== value.id).slice(-7), [value.id, value]]));
     if (value.id === idRef.current) { setInfo(value); return; }
-    // 邻页预加载失败不当作作品不可用：半滑被打断时最容易误报，会把作品永久剔出播放窗口，滑回来就再也找不到。
-  }, []);
+    if (!value.unavailable) return;
+    setUnavailable(previous => {
+      const before = previous?.version === version ? previous.ids : noSkippedWorks;
+      return before.has(value.id) ? previous : { version, ids: new Set([...before, value.id]) };
+    });
+  }, [version]);
   const receiveTime = useCallback((workId: string, seconds: number, duration: number, force: boolean) => {
     if (workId !== idRef.current) return;
     if (movingRef.current) deferredTime.current = { id: workId, seconds, duration };
@@ -376,10 +389,11 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
     if (!session || comments || panel || !playing || paused) return false;
     if (landscapeOpenRef.current) {
       // 横屏页里播完：只跳横屏视频，中间的竖屏直接跳过；后面没有横屏的就原地重播。
-      return jumpLandscape(1);
+      if (!landscapeRequest) jumpLandscape(1);
+      return false;
     }
     // 放大（清屏里第二次张开停住）时只在这个作品里循环；单纯清屏照常往下翻。
-    if (clearZoomed) return false;
+    if (clearZoomed || (requestedFrame && !requestedFrame.auto)) return false;
     // 手势没落定（半滑、回弹、双指）时先不翻：让片子在原地重播，等下一次播完再翻。
     if (pinching || moving || pager.current?.isMoving?.()) return false;
     if (nextId) {
@@ -391,13 +405,13 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
       pendingTimer.current = setTimeout(() => {
         pendingTimer.current = null;
         if (pendingAuto.current !== id) return;
-        pendingAuto.current = null; videoPlayback.replay(id);
+        cancelWait();
       }, 2000);
       return true;
     }
     if (session.index === session.ids.length - 1 && channel === 'recommendation') { void refresh(); return true; }
     return false;
-  }, [session, comments, panel, playing, paused, clearZoomed, pinching, moving, nextId, pageIndex, id, requestFrame, channel, refresh, videoPlayback, moveTo, jumpLandscape]);
+  }, [session, comments, panel, playing, paused, clearZoomed, pinching, moving, nextId, pageIndex, id, requestFrame, channel, refresh, jumpLandscape, landscapeRequest, requestedFrame, cancelWait]);
   useEffect(() => {
     if (paused || !preferences.auto) { pendingAuto.current = null; return; }
     if (pinching || moving || !playing || !pendingAuto.current) return;
@@ -407,35 +421,30 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
     // 翻不出去就别停在片尾：原地重播，等下一次播完再试。
     if (pending === id && preferences.auto && !next()) videoPlayback.replay(id);
   }, [pinching, moving, playing, paused, id, preferences.auto, next, nextId, requestedFrame, frameState, videoPlayback]);
-  // 图集自动翻页：每张停留时长＝接口给的毫秒（实况片段时长）或 3 秒。
-  // 评论区、清屏、放大、长按面板都不停表；末张按「自动连播」走：
-  // 关 → 循环；开但评论区或面板打开 → 循环；开且都关 → 翻下一条，翻不动就原地循环。
+  // 单图、实况和文章同样有停留时间。展开阅读或手动操作期间不自动切走。
   const galleryFrame = current.data && 'images' in current.data ? current.data.images[photo] : undefined;
   const galleryDuration = galleryFrame?.duration && galleryFrame.duration > 0 ? Math.min(10_000, Math.max(1_200, galleryFrame.duration)) : 3000;
-  const inFeed = visible && focused && foreground && height > 0 && side === 'feed' && !importing;
-  const advanceGallery = useCallback(() => {
-    if (pager.current?.go(pageIndex + 1)) return;
-    // 翻页动画或手势还占着：稍后再试一次，仍翻不动就原地循环，别把画面停住。
-    setTimeout(() => { if (!pager.current?.go(pageIndex + 1)) changePhoto(0); }, 320);
-  }, [pageIndex, changePhoto]);
+  const galleryAction = galleryStep(photo, current.photos, preferences.auto, Boolean(nextId));
   useEffect(() => {
-    if (!gallery || !inFeed || paused || !session || current.photos < 2 || photoHeld.current === id) return;
+    if (!gallery || !galleryFrame || readyId !== id || !interactive || paused || moving || pinching ||
+        panel || viewer || clearZoomed || descMode !== 'none' || requestedFrame || landscapeRequest ||
+        galleryAction === null || photoHeld.current === id) return;
     const timer = setTimeout(() => {
-      if (photo + 1 < current.photos) { changePhoto(photo + 1); return; }
-      // 横屏里翻到最后一张：接上下一条能横屏的作品（视频或图集），附近没有就从头循环。
-      if (landscapeOpenRef.current) {
-        if (preferences.auto && nextId && jumpLandscape(1)) return;
-        changePhoto(0); return;
-      }
-      if (preferences.auto && !comments && !panel && !clearZoomed && nextId) { advanceGallery(); return; }
-      changePhoto(0);
+      if (idRef.current !== id || photoHeld.current === id) return;
+      if (galleryAction !== 'next') return changePhoto(galleryAction);
+      if (landscapeOpenRef.current) { jumpLandscape(1); return; }
+      if (nextId) requestFrame(id, nextId, 1, true);
     }, galleryDuration);
     return () => clearTimeout(timer);
-  }, [gallery, inFeed, paused, session, id, current.photos, photo, galleryDuration, changePhoto, preferences.auto, comments, panel, clearZoomed, nextId, advanceGallery, jumpLandscape]);
+  }, [gallery, galleryFrame, readyId, id, interactive, paused, moving, pinching, panel, viewer, clearZoomed,
+    descMode, requestedFrame, landscapeRequest, galleryAction, changePhoto, nextId, jumpLandscape, requestFrame, galleryDuration]);
   useEffect(() => {
-    if (!interactive || pinching || moving || !attemptedSkip || !requestedFrame || requestedFrame.auto || !requestedTarget || !frameState[requestedTarget]) return;
-    pager.current?.go(pageIndex + requestedFrame.direction);
-  }, [interactive, pinching, moving, attemptedSkip, requestedFrame, requestedTarget, frameState, pageIndex]);
+    if (!requestedFrame || !interactive || pinching || moving || panel || viewer || landscapeOpen) return;
+    if (requestedFrame.auto && (!gallery || paused || !preferences.auto || descMode !== 'none' || photoHeld.current === id)) return;
+    const page = pendingPage(requestedFrame, swipeQueue.ids, pageIndex, frameState);
+    if (page !== null) pager.current?.go(page);
+  }, [requestedFrame, interactive, pinching, moving, panel, viewer, landscapeOpen, gallery, paused, preferences.auto,
+    swipeQueue.ids, frameState, pageIndex, descMode, id]);
   function retry() { setPaused(false); setReadyId(''); setBufferReadyId(''); control.current?.retry(); }
   function selectChannel(value: HomeChannel) {
     if (value !== channel) onChannel?.(value);
@@ -545,10 +554,11 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
   }, [capKey, capLines, capTrim]);
   // 往下展开的那档没有「收起」：点文案不收起，只有点画面、返回键或往下拉才退回折叠态。
   // 点画面：文案展开着就先收回去，没展开才当成暂停/播放。
-  const handleTap = useCallback(() => { 
+  const handleTap = useCallback(() => {
+    if (requestedFrame) { cancelWait(); return; }
     if (descMode !== 'none') { setDescMode('none'); return; }
     setPaused(value => !value);
-  }, [descMode]);
+  }, [descMode, requestedFrame, cancelWait]);
   const authorGroup = current.work?.author || author;
   const countLabel = (value: number | undefined, fallback: string) => value === undefined ? fallback : value >= 10000 ? `${(value / 10000).toFixed(1)}万` : String(value);
   function openAuthorWork(value: Session, selectedScope: Scope, label: string) { onOpen(value, selectedScope, label); }
@@ -626,12 +636,12 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
     {focused && visible && <StatusBar barStyle="light-content" hidden={chromeHidden} />}
     <Animated.View style={[StyleSheet.absoluteFill, styles.feed, feedStyle]}>
       {session?.ids.length ? playbackHeight > 0 ? <FeedPager key={version} ref={pager} ids={swipeQueue.ids} index={pageIndex} width={width} height={playbackHeight}
-        enabled={interactive} gallery={gallery} boostable={boostable} photo={photo} photos={current.photos} photoX={photoX} x={x}
-        onCommit={commitPlayback} onWaitForFrame={waitForGestureFrame} onPhoto={swipePhoto} onSide={setSide} onPrepare={setPrepared} onChannelSwipe={onChannel ? swipeChannel : undefined} onMotion={motion}
+        enabled={interactive} gallery={gallery} boostable={boostable} photo={photo} photos={current.photos} photoX={photoX} x={x} frames={frames}
+        onCommit={commitPlayback} onSettle={videoPlayback.preview} onWaitForFrame={waitForGestureFrame} onPhoto={swipePhoto} onSide={setSide} onPrepare={setPrepared} onChannelSwipe={onChannel ? swipeChannel : undefined} onMotion={motion}
         onAlbumScrubStart={beginAlbumScrub} onAlbumScrubMove={moveAlbumScrub} onAlbumScrubEnd={endAlbumScrub} onAlbumTapAt={tapAlbumAt} scrubZoneHeight={captionLayout.bottom} verticalPaging={descMode !== 'down'}
         onTap={handleTap} onLike={like} onHold={holdOptions} onBoost={setEdgeHeld} onBoostTarget={setBoostTarget} onBoostLock={toggleBoostLock} onPinch={setPinching}
         clearActive={clearScreen} onClearEnter={() => { setClearZoomed(false); setPinchClear(true); }} onClearExit={exitPinchClear} zoomResetToken={zoomReset} onZoom={setClearZoomed} zoomPan={clearZoomed}
-        renderMedia={(workId, active) => <Animated.View style={[styles.media, heightStyle, mediaShiftStyle]}><MediaSlot id={workId} current={active} retained={active && focused && visible} active={active && playing}
+        renderMedia={(workId, active) => <Animated.View style={[styles.media, heightStyle, mediaShiftStyle]}><MediaSlot id={workId} current={active} retained={focused && visible && (active || (retainPrevious && workId === previousId))} active={active && playing}
           preload={workId === nativeWarmId && canWarmVideo} preloadRequest={workId === requestedTarget ? requestedFrame?.request ?? 0 : 0}
           paused={mediaPaused} boosted={boosted} rate={preferences.rate} point={active ? session.point : null}
           photo={active ? photo : 0} photoX={photoX} width={width} height={mediaTargetHeight} allowZoom={allowZoom} revision={revision} control={control} videoPlayback={videoPlayback} surfaceToken={surfaceToken} liveOff={landscapeOpen && gallery}
@@ -651,13 +661,13 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
             {preferences.clear && <Button title="退出清屏" onPress={() => setPreferences({ clear: false })} />}
           </>}
         </View></GestureDetector>}
-      {noPlayableNeighbor && <View pointerEvents="none" style={[styles.neighborWait, { bottom: chrome.bottom + 12 }]}>
-        <Text style={styles.neighborWaitText}>这个方向没有可播放的作品</Text>
+      {(waitingForNeighbor || noPlayableNeighbor) && <View pointerEvents="none" style={[styles.neighborWait, { bottom: chrome.bottom + 12 }]}>
+        {!neighborError && !noPlayableNeighbor && <ActivityIndicator size="small" color="#fff" />}<Text style={styles.neighborWaitText}>{noPlayableNeighbor ? '这个方向没有可播放的作品' : neighborError ? '暂时无法加载，滑动重试' : '正在加载相邻作品 · 轻触取消'}</Text>
       </View>}
       {!comments && !chromeHidden && <View pointerEvents="box-none" style={[styles.header, { top: chrome.top, left: Math.max(5, insets.left), right: Math.max(5, insets.right) }]}>
         {onBack ? <IconButton name="chevron-back" size={22} color="#ffffffb3" label="返回内容库" onPress={onBack} /> : <View style={ui.icon} />}
         {onChannel ? <View style={styles.channels}>{homeChannels.map(([key, label]) => <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: key === channel }} style={styles.channelTab} onPress={() => selectChannel(key)}><Text style={[styles.channel, key === channel && styles.channelActive]}>{label}</Text>{key === channel && <View style={styles.channelUnderline} />}</Pressable>)}</View> : <Text style={ui.text}>{title || '回看'}</Text>}
-        <View style={ui.icon} />
+        {onSearch ? <IconButton name="search-outline" label="搜索我的内容" size={23} color="#ffffffe6" onPress={onSearch} /> : <View style={ui.icon} />}
       </View>}
       {error && !chromeHidden && <Pressable style={[styles.error, { top: chrome.top + 65 }]} onPress={() => void refresh()}><Text style={ui.error}>{error} · 点按重试</Text></Pressable>}
       {!chromeHidden && <Animated.View pointerEvents="none" style={[styles.heart, heartStyle]}><Ionicons name="heart" size={110} color="#fc2f56" /></Animated.View>}
@@ -685,7 +695,7 @@ export function FeedScreen({ channel, visible = true, initial, scope: suppliedSc
             <Button title={preferences.auto ? '自动连播：开' : '自动连播：关'} selected={preferences.auto} onPress={() => setPreferences({ auto: !preferences.auto })} />
             <Button title={preferences.clear ? '退出清屏' : '清屏'} selected={preferences.clear} onPress={() => setPreferences({ clear: !preferences.clear })} />
             <Button title="播放队列" onPress={() => setPanel('queue')} />
-          </View><Text style={ui.muted}>播放速度</Text><View style={styles.options}>{rates.map(rate => <Button key={rate} title={`${rate}×`} selected={preferences.rate === rate} onPress={() => { setBoostLocked(false); setPreferences({ rate }); }} />)}</View>
+          </View><Text style={ui.muted}>播放速度</Text><View style={styles.speedOptions}>{rates.map(rate => <Button style={[styles.speedButton, (window.width < 350 || window.fontScale > 1.1) && styles.wideSpeedButton]} key={rate} title={`${rate}×`} selected={preferences.rate === rate} onPress={() => { setBoostLocked(false); setPreferences({ rate }); }} />)}</View>
             <Text style={ui.muted}>喜欢和收藏仅修改本机。评论目前只提供游客有限预览。</Text>
           </>}
     </ActionSheet>
@@ -715,7 +725,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#151723', overflow: 'hidden' }, feed: { backgroundColor: '#000' }, media: { position: 'absolute', left: 0, right: 0, top: 0 },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 20, padding: 30 },
   header: { position: 'absolute', top: 0, left: 5, right: 5, height: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', zIndex: 5 },
-  channels: { flexDirection: 'row', alignItems: 'center', gap: 22 }, channelTab: { height: 44, justifyContent: 'center', paddingBottom: 5 },
+  channels: { flexDirection: 'row', alignItems: 'center', flex: 1, maxWidth: 216 }, channelTab: { flex: 1, alignItems: 'center', height: 44, justifyContent: 'center', paddingBottom: 5 },
   channel: { color: '#ffffff70', fontSize: 14.5, lineHeight: 20, fontWeight: '500', textShadowColor: '#0003', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 }, channelActive: { color: '#ffffffd9', fontSize: 15, fontWeight: '600' },
   channelUnderline: { position: 'absolute', bottom: 5, alignSelf: 'center', width: 18, height: 2, borderRadius: 2, backgroundColor: '#ffffffbf' },
   caption: { position: 'absolute', left: 12, right: 78, zIndex: 2 },
@@ -752,37 +762,8 @@ const styles = StyleSheet.create({
   segments: { position: 'absolute', bottom: 7, left: 12, right: 12, flexDirection: 'row', gap: 4 }, segment: { height: 3, borderRadius: 2, backgroundColor: '#ffffff44', flex: 1 }, segmentActive: { backgroundColor: '#ffffffbb' },
   failure: { position: 'absolute', top: '37%', left: 35, right: 35, alignItems: 'center', gap: 18 }, error: { position: 'absolute', top: 65, alignSelf: 'center', backgroundColor: '#222d', zIndex: 8 }, heart: { position: 'absolute', top: '40%', alignSelf: 'center', zIndex: 6 },
   authorHeader: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  speedOptions: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' },
+  speedButton: { flexGrow: 1, flexBasis: '14%', minWidth: 44, paddingHorizontal: 2, minHeight: 44 },
+  wideSpeedButton: { flexBasis: '30%' },
   options: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, panelHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, queueItem: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 12, marginBottom: 3, borderRadius: 5 },
 });
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

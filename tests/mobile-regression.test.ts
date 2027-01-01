@@ -41,6 +41,101 @@ function connect(path = ':memory:', initialize = true) {
   return { sqlite, native, store, query: native as unknown as QueryDb };
 }
 
+async function* pieces(text: string, size = 1) {
+  const bytes = Buffer.from(text);
+  for (let i = 0; i < bytes.length; i += size) yield bytes.subarray(i, i + size);
+}
+
+test('streamed desktop exports preserve UTF-8, escaping, duplicate IDs and folder membership across chunks', async () => {
+  const db = connect();
+  try {
+    const title = '😀中文\\",[]{}';
+    const file = JSON.stringify({ format: 'mylike.library', version: 3, exportedAt: '2026-11-12T05:00:00Z',
+      source: { kind: 'douyin.favorites', label: title }, order: 'desktop-favorites',
+      items: [{ ...video, title }, album, video], folders: [
+        { id: empty, title, workIds: [] }, { id: travel, title, workIds: [...Array(402).fill(A), B] },
+      ] });
+    for (const size of [1, 2, 7, 256 * 1024]) {
+      equal(await db.store.importFile(pieces(file, size), async summary => {
+        equal(summary.count, 2); equal(summary.folders, 2); equal(summary.added, size === 1 ? 2 : 0);
+        return true;
+      }), true);
+    }
+    equal((await db.store.work(A))?.title, title);
+    deepEqual(await db.store.queueIds({ source: 'favorites', folderId: travel }), [B, A]);
+    const broken = file.replace('"' + B + '"]}', '"' + C + '"]}');
+    await rejects(db.store.importFile(pieces(broken, 32), async () => true));
+  } finally { db.sqlite.close(); }
+});
+
+async function* desktopLikes(count: number, truncated = false) {
+  yield Buffer.from('{"format":"mylike.library","version":2,"exportedAt":"2026-11-12T04:00:00Z","source":{"kind":"douyin.likes","label":"测试"},"order":"desktop-liked","items":[');
+  for (let i = 0; i < count; i += 500) {
+    const works = Array.from({ length: Math.min(500, count - i) }, (_, j) => JSON.stringify({
+      ...video, id: String(7600000000000000000n + BigInt(i + j)), coverUrl: 'https://p.douyinpic.com/' + 'a'.repeat(240),
+    }));
+    yield Buffer.from((i ? ',' : '') + works.join(','));
+  }
+  if (!truncated) yield Buffer.from(']}\n');
+}
+
+test('cancelled or truncated imports roll back even after multiple SQL batches', async () => {
+  const db = connect();
+  try {
+    await db.store.importCollection(likes());
+    await rejects(db.store.importFile(desktopLikes(501, true), async () => true));
+    async function* interrupted() {
+      yield* desktopLikes(501, true);
+      throw new Error('cancel');
+    }
+    await rejects(db.store.importFile(interrupted(), async () => true), /cancel/);
+    equal(await db.store.importFile(desktopLikes(501), async () => false), false);
+    deepEqual(await db.store.queueIds({ source: 'all' }), [A, B]);
+  } finally { db.sqlite.close(); }
+});
+
+test('desktop favorites stream a single large folder without loading its entire ID list', async () => {
+  const db = connect();
+  const count = process.env.MYLIKE_STRESS ? 320000 : 1201;
+  async function* favoritesFile() {
+    let header = true;
+    for await (const chunk of desktopLikes(count, true)) {
+      if (header) {
+        yield Buffer.from(chunk.toString().replace('"version":2', '"version":3')
+          .replace('douyin.likes', 'douyin.favorites').replace('desktop-liked', 'desktop-favorites'));
+        header = false;
+      } else yield chunk;
+    }
+    yield Buffer.from('],"folders":[{"id":"' + travel + '","title":"全量","workIds":[');
+    for (let i = 0; i < count; i += 500) {
+      const ids = Array.from({ length: Math.min(count - i, 500) }, (_, j) => '"' + (7600000000000000000n + BigInt(i + j)) + '"');
+      yield Buffer.from((i ? ',' : '') + ids.join(','));
+    }
+    yield Buffer.from(']}]}');
+  }
+  try {
+    equal(await db.store.importFile(favoritesFile(), async preview => preview.count === count && preview.folders === 1), true);
+    const result = await db.store.page({ source: 'favorites', folderId: travel });
+    equal(result.total, count);
+    equal(result.items[0].id, String(7600000000000000000n + BigInt(count - 1)));
+  } finally { db.sqlite.close(); }
+});
+
+test('full desktop export, ordered paging and bookmark restore', async () => {
+  const db = connect();
+  const count = process.env.MYLIKE_STRESS ? 320000 : 1201;
+  try {
+    equal(await db.store.importFile(desktopLikes(count), async summary => summary.added === count), true);
+    const ids = await db.store.queueIds({ source: 'all' });
+    equal(ids.length, count);
+    const last = (await db.store.page({ source: 'likes' }, count - 1)).items[0];
+    equal(last.sourceOrder, count - 1);
+    equal(last.id, ids[count - 1]);
+    await db.store.writeBookmarkQueue('full', { ids, index: count - 1, mode: 'ordered', point: null });
+    equal(parseSession(await db.store.readBookmark('full'))?.index, count - 1);
+  } finally { db.sqlite.close(); }
+});
+
 test('desktop v2/v3 decoding, actual SQL import, source duplicates, folders and search filters work together', async () => {
   const db = connect(); const { store } = db;
   try {
@@ -214,4 +309,29 @@ test('opening the released v1 database keeps its works and old bookmark without 
     await db.store.importCollection(likes()); deepEqual(await db.store.counts(), { all: 2, likes: 2, favorites: 0 });
     deepEqual(db.sqlite.prepare('SELECT * FROM review_bookmark').get(), bookmark);
   } finally { db.sqlite.close(); }
+});
+
+test('clearing cache or the library discards delayed media writes and preserves other accounts', async () => {
+  const a = connect(), b = connect();
+  const expiry = Date.now() + 60000;
+  const value = { id: A, candidates: ['https://example.com/clip'] } as never;
+  try {
+    for (const { store } of [a, b]) {
+      await store.importCollection(likes());
+      await store.writeMedia(A, value, expiry);
+      equal(await store.mediaBytes() > 0, true);
+    }
+    const before = a.store.mediaGeneration();
+    await a.store.clearMedia();
+    await a.store.writeMedia(A, value, expiry, before);
+    equal(await a.store.mediaBytes(), 0);
+    equal((await a.store.counts()).all, 2);
+    const generation = a.store.mediaGeneration();
+    await a.store.writeMedia(A, value, expiry);
+    await a.store.clearLibrary();
+    await a.store.writeMedia(A, value, expiry, generation);
+    equal(await a.store.mediaBytes(), 0);
+    equal(await a.store.readMedia(A), null);
+    deepEqual(await b.store.readMedia(A), value);
+  } finally { a.sqlite.close(); b.sqlite.close(); }
 });

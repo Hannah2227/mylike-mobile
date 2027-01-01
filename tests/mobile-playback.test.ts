@@ -10,6 +10,65 @@ function target(id: string, events: string[]) {
 
 const selection = (id: string, playing = true, rate = 1, loop = true) => ({ id, playing, rate, loop });
 
+test('a prepared player starts muted during settling and is promoted without a second play', () => {
+  const feed = createFeedPlayback(); const events: string[] = [];
+  const a = target('A', events), b = target('B', events);
+  feed.register('A', a, { current: 0 }, () => {});
+  feed.register('B', b, { current: 0 }, () => {});
+  feed.select(selection('A'));
+  feed.preview('B'); feed.preview('B');
+  equal(b.muted, true); equal(feed.owns(a), true); equal(feed.owns(b), false);
+  equal(feed.end(b), false);
+  feed.select(selection('B'));
+  feed.cancelPreview();
+  deepEqual(events, ['A:play', 'B:play', 'A:pause']);
+  equal(b.muted, false); equal(feed.owns(b), true);
+});
+
+test('an interrupted settle restores the prepared clock and leaves the owner playing', () => {
+  const feed = createFeedPlayback(); const events: string[] = [];
+  const a = target('A', events), b = target('B', events);
+  feed.register('A', a, { current: 0 }, () => {});
+  feed.register('B', b, { current: 0 }, () => {});
+  feed.select(selection('A'));
+  feed.preview('B'); b.currentTime = 0.04; feed.cancelPreview();
+  equal(b.currentTime, 0); equal(b.muted, true); equal(feed.owns(a), true);
+  deepEqual(events, ['A:play', 'B:play', 'B:pause']);
+});
+
+test('handoff timing handles native playback both before and after commit', () => {
+  for (const early of [true, false]) {
+    let time = 0;
+    const reports: unknown[] = [];
+    const feed = createFeedPlayback(value => reports.push(value), () => time);
+    const player = target('work', []);
+    feed.register('work', player, { current: 0 }, () => {});
+    feed.preview('work');
+    if (early) { time = 10; feed.playing(player); }
+    time = 40; feed.select(selection('work'));
+    time = 70; feed.playing(player);
+    deepEqual(reports, [{ commandToCommitMs: 40, commandToPlayingMs: early ? 10 : 70, commitToPlayingMs: early ? -30 : 30 }]);
+  }
+});
+
+test('returning after autoplay rewinds the completed video and rejects a late end', () => {
+  for (const ended of [true, false]) {
+    const feed = createFeedPlayback(); const events: string[] = [];
+    const a = target('A', events), b = target('B', events);
+    const position = { current: 0 };
+    feed.register('A', a, position, () => {});
+    feed.register('B', b, { current: 0 }, () => {});
+    feed.select(selection('A', true, 1, false));
+    a.currentTime = ended ? 30 : 29.8;
+    if (ended) feed.end(a);
+    feed.select(selection('B', true, 1, false));
+    equal(a.currentTime, 0); equal(position.current, 0);
+    feed.preview('A'); feed.select(selection('A', true, 1, false));
+    equal(feed.owns(a), true); equal(feed.canAdvance(a), false);
+    feed.seek('A', 29.9); equal(feed.canAdvance(a), true);
+  }
+});
+
 test('only the committed video plays, with one handoff even during rapid reversals', () => {
   const video = createFeedPlayback(); const events: string[] = [];
   const first = target('first', events); const next = target('next', events);
@@ -43,6 +102,7 @@ test('pause checkpoints the owner once and explicit seek and speed changes prese
   const player = target('work', events); const position = { current: 0 };
   video.register('work', player, position, seconds => positions.push(seconds));
   video.select(selection('work', true, 2)); equal(player.playbackRate, 2);
+  video.select(selection('work', true, 3)); equal(player.playbackRate, 3);
   video.select(selection('work')); equal(player.playbackRate, 1);
   player.currentTime = 7.2;
   video.select(selection('work', false)); video.select(selection('work', false)); video.ready('work', player);

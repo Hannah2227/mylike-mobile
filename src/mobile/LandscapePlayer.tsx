@@ -39,7 +39,7 @@ export function LandscapePlayer({ visible, player, workId, poster, caption, auth
   images?: string[]; photo?: number; lives?: string[][];
   onTogglePause: () => void; onLike: () => void; onSave: () => void; onRate: (value: number) => void; onToggleAuto: () => void;
   onScrub: { begin: () => void; cancel: () => void; commit: (seconds: number) => void };
-  onSwipe: (direction: 1 | -1) => boolean;
+  onSwipe: (direction: 1 | -1) => void;
   onPhoto: (index: number) => void;
   onClose: () => void;
 }) {

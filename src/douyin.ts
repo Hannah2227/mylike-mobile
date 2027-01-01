@@ -239,4 +239,3 @@ export async function resolveMedia(id: string, signal?: AbortSignal): Promise<Me
 export function redactMediaUrls(message: string): string {
   return message.replace(/https?:\/\/[^\s"'<>]+/gi, '[媒体地址]').slice(0, 300);
 }
-

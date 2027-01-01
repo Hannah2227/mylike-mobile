@@ -1,4 +1,4 @@
-import { folderLink, folderSelect, parseSession, restoreSession, workFrom, workSelect, type Point, type Scope, type Session } from './model.ts';
+import { folderLink, folderSelect, parseSession, restoreParsedSession, workFrom, workSelect, type Point, type Scope, type Session } from './model.ts';
 
 type Value = string | number | null;
 export type QueryDb = {
@@ -101,14 +101,16 @@ export async function removeHistory(db: QueryDb, id?: string) {
   if (matches) await db.runAsync("DELETE FROM mobile_state WHERE key IN ('continue:queue','continue:point','continue:owner')");
 }
 export async function clearLibraryData(db: QueryDb) {
-  for (const table of ['mobile_history','mobile_folder_memberships','mobile_group_resets','mobile_folders','mobile_marks','library_folder_works','library_folders','library_memberships','review_bookmark','library_works','mobile_searches']) await db.runAsync(`DELETE FROM ${table}`);
+  for (const table of ['mobile_media_cache','mobile_history','mobile_folder_memberships','mobile_group_resets','mobile_folders','mobile_marks','library_folder_works','library_folders','library_memberships','review_bookmark','library_works','mobile_searches']) await db.runAsync(`DELETE FROM ${table}`);
   await db.runAsync("DELETE FROM mobile_state WHERE key NOT IN ('preferences','nickname')");
 }
 export function decodeContinuation(queue: string | null, position: string | null, pool: string[]): Continuation | null {
   try {
     const q = JSON.parse(queue ?? '{}'); const p = JSON.parse(position ?? '{}'); const index = q.ids.indexOf(p.id);
-    if (typeof q.token !== 'string' || q.token === 'legacy' || index < 0 || !parseSession(JSON.stringify({ ...q, index, point: p.point }))) return null;
-    const session = restoreSession(JSON.stringify({ ...q, index, point: p.point }), pool, 'ordered');
+    if (typeof q.token !== 'string' || q.token === 'legacy' || index < 0) return null;
+    const saved = parseSession(JSON.stringify({ ...q, index, point: p.point }));
+    if (!saved) return null;
+    const session = restoreParsedSession(saved, pool, 'ordered');
     if (!session.ids.length || session.ids[session.index] !== p.id) return null;
     // The saved ID snapshot is authoritative; continuation is independent of later filters/marks.
     return { token: q.token, session, scope: { source: 'all' }, title: typeof q.title === 'string' ? q.title : '继续观看' };

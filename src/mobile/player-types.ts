@@ -8,7 +8,9 @@ export type PageTouch = { native: PagerGesture; phase: SharedValue<number>; owne
 export type WorkPagerProps = {
   ids: string[]; index: number; height: number; width: number; enabled: boolean; gallery: boolean; boostable: boolean;
   photo: number; photos: number; photoX: SharedValue<number>; x: SharedValue<number>;
+  frames: SharedValue<Record<string, boolean>>;
   onCommit: (index: number) => void; onPhoto: (index: number) => void; onSide: (side: 'author') => void; onPrepare: (value: boolean) => void;
+  onSettle: (id: string) => void;
   onWaitForFrame: (current: string, target: string, direction: -1 | 1) => void;
   onChannelSwipe?: (step: -1 | 1) => void;
   // 底部条子区域：横拖＝临时拉出缩略图界面并一路跟手（手指压着哪张，大图就换到哪张），松手收回 feed；
@@ -28,7 +30,3 @@ export type WorkPagerProps = {
   renderMedia: (id: string, active: boolean) => ReactNode;
   renderChrome: (id: string, active: boolean, gesture?: PagerGesture) => ReactNode;
 };
-
-
-
-

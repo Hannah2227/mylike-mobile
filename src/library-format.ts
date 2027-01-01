@@ -1,5 +1,5 @@
+// Only the legacy, non-streaming test harness reads entire files into memory.
 export const MAX_LIBRARY_BYTES = 64 * 1024 * 1024;
-const MAX_LIBRARY_ITEMS = 100_000;
 const coverDomains = [
   'douyinpic.com',
   'douyincdn.com',
@@ -68,13 +68,9 @@ function kindOf(row: Record<string, unknown>): WorkKind {
   throw new Error('作品类型无效。');
 }
 
-export function decodeLibrary(text: string): LibraryImport {
-  let value: unknown;
-  try {
-    value = JSON.parse(text.replace(/^\uFEFF/, ''));
-  } catch {
-    throw new Error('无法读取 JSON，请选择 MyLike 导出的清单。');
-  }
+export type LibraryHeader = Pick<LibraryImport, "version" | "exportedAt" | "source" | "sourceLabel">;
+
+export function decodeHeader(value: unknown): LibraryHeader {
   const file = record(value);
   if (file.format !== 'mylike.library') throw new Error('此文件不是 MyLike 清单。');
   const version = file.version;
@@ -86,32 +82,46 @@ export function decodeLibrary(text: string): LibraryImport {
   if (typeof source.label !== 'string' || source.label.length > 160 ||
       source.kind !== expectedKind || file.order !== expectedOrder)
     throw new Error('清单来源或顺序字段无效。');
+  return { version, exportedAt: utc(file.exportedAt), sourceLabel: source.label, source: favorites ? 'favorites' : 'likes' };
+}
+
+export function decodeWork(raw: unknown, index: number, version: 2 | 3): LibraryWork {
+  try {
+    const row = record(raw);
+    if (typeof row.id !== 'string' || !/^\d{1,30}$/.test(row.id) ||
+        typeof row.title !== 'string' || typeof row.author !== 'string')
+      throw new Error('缺少有效的作品 ID、标题或作者。');
+    const kind = kindOf(row);
+    const publishedAt = row.publishedAt === null ? null : utc(row.publishedAt);
+    return {
+      id: row.id,
+      title: row.title,
+      author: row.author,
+      publishedAt,
+      kind,
+      coverUrl: allowedCover(row.coverUrl),
+      sourceOrder: version === 2 ? index : null,
+    };
+  } catch (error) {
+    throw new Error(`第 ${index + 1} 条作品无效：${error instanceof Error ? error.message : '字段有误。'}`);
+  }
+}
+
+export function decodeLibrary(text: string): LibraryImport {
+  let value: unknown;
+  try {
+    value = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error('无法读取 JSON，请选择 MyLike 导出的清单。');
+  }
+  const file = record(value);
+  const { version, sourceLabel, exportedAt } = decodeHeader(file);
+  const favorites = version === 3;
   if (!Array.isArray(file.items) || file.items.length === 0) throw new Error('清单中没有作品。');
-  if (file.items.length > MAX_LIBRARY_ITEMS) throw new Error('一次最多导入 10 万条作品。');
-  const exportedAt = utc(file.exportedAt);
   const byId = new Map<string, LibraryWork>();
   for (const [index, raw] of file.items.entries()) {
-    try {
-      const row = record(raw);
-      if (typeof row.id !== 'string' || !/^\d{1,30}$/.test(row.id) ||
-          typeof row.title !== 'string' || typeof row.author !== 'string')
-        throw new Error('缺少有效的作品 ID、标题或作者。');
-      const kind = kindOf(row);
-      const publishedAt = row.publishedAt === null ? null : utc(row.publishedAt);
-      if (!byId.has(row.id)) {
-        byId.set(row.id, {
-          id: row.id,
-          title: row.title,
-          author: row.author,
-          publishedAt,
-          kind,
-          coverUrl: allowedCover(row.coverUrl),
-          sourceOrder: version === 2 ? index : null,
-        });
-      }
-    } catch (error) {
-      throw new Error(`第 ${index + 1} 条作品无效：${error instanceof Error ? error.message : '字段有误。'}`);
-    }
+    const work = decodeWork(raw, index, version);
+    if (!byId.has(work.id)) byId.set(work.id, work);
   }
   const folders: LibraryImport['folders'] = [];
   if (favorites) {
@@ -131,7 +141,7 @@ export function decodeLibrary(text: string): LibraryImport {
     version,
     exportedAt,
     source: favorites ? 'favorites' : 'likes',
-    sourceLabel: source.label,
+    sourceLabel,
     works: [...byId.values()],
     folders,
     duplicateRows: file.items.length - byId.size,

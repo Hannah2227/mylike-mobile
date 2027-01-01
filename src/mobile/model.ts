@@ -13,13 +13,9 @@ export type Scope = { source: Source; search?: string; filter?: LibraryFilter; p
 export type Work = LibraryWork & { liked: boolean; saved: boolean };
 export type Point = { kind: 'video' | 'gallery'; value: number };
 export type Session = { ids: string[]; index: number; mode: 'ordered' | 'shuffle'; point: Point | null };
-export type Preferences = { auto: boolean; rate: number; clear: boolean; channel: HomeChannel; warm: boolean };
-export const defaultPreferences: Preferences = { auto: false, rate: 1, clear: false, channel: 'recommendation', warm: true };
-export const rates = [0.75, 1, 1.25, 1.5, 2];
-// 移动预热开关：开着时 Wi-Fi 和移动网络都预热；关着时只有 Wi-Fi 预热。
-export function warmupAllowed(mobileWarm: boolean, wifi: boolean): boolean {
-  return mobileWarm || wifi;
-}
+export type Preferences = { auto: boolean; rate: number; clear: boolean };
+export const defaultPreferences: Preferences = { auto: false, rate: 1, clear: false };
+export const rates = [0.75, 1, 1.25, 1.5, 2, 3];
 export const mobileSchema = `
   CREATE TABLE IF NOT EXISTS mobile_marks (
     work_id TEXT PRIMARY KEY NOT NULL, liked INTEGER, saved INTEGER,
@@ -30,10 +26,12 @@ export const mobileSchema = `
   CREATE TABLE IF NOT EXISTS mobile_group_resets (work_id TEXT PRIMARY KEY NOT NULL);
   CREATE TABLE IF NOT EXISTS mobile_folder_memberships (folder_id TEXT NOT NULL,work_id TEXT NOT NULL,PRIMARY KEY(folder_id,work_id));
   CREATE INDEX IF NOT EXISTS mobile_member_work ON mobile_folder_memberships(work_id);
+  CREATE INDEX IF NOT EXISTS mobile_source_order ON library_works(source_order IS NULL, source_order, published_at DESC, id DESC);
   CREATE TABLE IF NOT EXISTS mobile_history (work_id TEXT PRIMARY KEY NOT NULL,watched_at INTEGER NOT NULL,point_kind TEXT,point_value REAL);
   CREATE INDEX IF NOT EXISTS mobile_recent ON mobile_history(watched_at DESC,work_id DESC);
   CREATE TABLE IF NOT EXISTS mobile_searches (term TEXT PRIMARY KEY NOT NULL,used_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS mobile_media_cache (work_id TEXT PRIMARY KEY NOT NULL,payload TEXT NOT NULL,expires_at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS mobile_media_expiry ON mobile_media_cache(expires_at);
 `;
 const imported = (source: string) => `EXISTS(SELECT 1 FROM library_memberships b WHERE b.work_id=w.id AND b.source='${source}')`;
 export const effectiveLike = `COALESCE(m.liked,${imported('likes')})`;
@@ -87,14 +85,17 @@ export function parseSession(value: string | null): Session | null {
   if (!value) return null;
   try {
     const s = JSON.parse(value);
-    if (!Array.isArray(s.ids) || !s.ids.length || s.ids.length > 100000 || !s.ids.every((id: unknown) => typeof id === 'string' && /^\d{1,30}$/.test(id)) || new Set(s.ids).size !== s.ids.length || !Number.isInteger(s.index) || s.index < 0 || s.index >= s.ids.length || !['ordered', 'shuffle'].includes(s.mode)) return null;
+    if (!Array.isArray(s.ids) || !s.ids.length || !s.ids.every((id: unknown) => typeof id === 'string' && /^\d{1,30}$/.test(id)) || new Set(s.ids).size !== s.ids.length || !Number.isInteger(s.index) || s.index < 0 || s.index >= s.ids.length || !['ordered', 'shuffle'].includes(s.mode)) return null;
     const point = s.point && ['video', 'gallery'].includes(s.point.kind) && Number.isFinite(s.point.value) && s.point.value >= 0 ? { kind: s.point.kind, value: s.point.kind === 'gallery' ? Math.floor(s.point.value) : s.point.value } : null;
     return { ids: s.ids, index: s.index, mode: s.mode, point };
   } catch { return null; }
 }
 export function restoreSession(value: string | null, pool: readonly string[], mode: Session['mode']): Session {
-  const saved = parseSession(value); const allowed = new Set(pool);
+  return restoreParsedSession(parseSession(value), pool, mode);
+}
+export function restoreParsedSession(saved: Session | null, pool: readonly string[], mode: Session['mode']): Session {
   if (saved) {
+    const allowed = new Set(pool);
     const ids = saved.ids.filter(id => allowed.has(id)); const id = saved.ids[saved.index]; const index = ids.indexOf(id);
     if (ids.length) return { ids, index: Math.max(0, index), mode: saved.mode, point: index >= 0 ? saved.point : null };
   }
@@ -102,6 +103,7 @@ export function restoreSession(value: string | null, pool: readonly string[], mo
 }
 export function restoreRecommendation(value: string | null, pool: string[]): Session {
   const session = restoreSession(value, pool, 'shuffle');
+  if (session.ids.length === pool.length) return session;
   const included = new Set(session.ids);
   const added = shuffled(pool.filter(id => !included.has(id)));
   return added.length ? { ...session, ids: [...session.ids, ...added] } : session;
@@ -109,8 +111,7 @@ export function restoreRecommendation(value: string | null, pool: string[]): Ses
 export function parsePreferences(value: string | null): Preferences {
   try {
     const p = JSON.parse(value ?? '{}');
-    const channel = homeChannels.some(([key]) => key === p.channel) ? p.channel as HomeChannel : defaultPreferences.channel;
-    return { auto: p.auto === true, clear: p.clear === true, rate: rates.includes(p.rate) ? p.rate : 1, channel, warm: p.warm !== false };
+    return { auto: p.auto === true, clear: p.clear === true, rate: rates.includes(p.rate) ? p.rate : 1 };
   }
   catch { return { ...defaultPreferences }; }
 }

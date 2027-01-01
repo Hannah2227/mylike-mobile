@@ -1,4 +1,3 @@
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from 'react';
 import { AppState, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
@@ -14,7 +13,7 @@ import { meColors as c } from './me-theme';
 const sources: Source[] = ['all', 'likes', 'favorites']; const labels = ['全部', '喜欢', '收藏']; const TAB_HEIGHT = 50;
 function Category({ index, count, selected, position, onPress }: { index: number; count: number; selected: boolean; position: SharedValue<number>; onPress: () => void }) {
   const style = useAnimatedStyle(() => ({ color: interpolateColor(Math.max(0, 1 - Math.abs(position.value - index)), [0, 1], [c.muted, c.text]) }));
-  return <Pressable style={styles.category} accessibilityRole="tab" accessibilityState={{ selected }} onPress={onPress}><Animated.Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={[styles.label, style]}>{`${labels[index]}(${count.toLocaleString()})`}</Animated.Text></Pressable>;
+  return <Pressable style={styles.category} accessibilityRole="tab" accessibilityState={{ selected }} onPress={onPress}><Animated.Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={[styles.label, style]}>{labels[index]}<Text style={styles.count}>  {count.toLocaleString()}</Text></Animated.Text></Pressable>;
 }
 export function MeScreen({ visible, onOpen, onImport, onSearch, onMore }: { visible: boolean; onOpen: OpenQueue; onImport: () => void; onSearch: () => void; onMore: () => void }) {
   const { store, revision } = useMobile(); const [selected, setSelected] = useState(0); const [prepared, setPrepared] = useState(false); const [horizontalLocked, setHorizontalLocked] = useState(false);
@@ -94,7 +93,6 @@ export function MeScreen({ visible, onOpen, onImport, onSearch, onMore }: { visi
   const headerStyle = useAnimatedStyle(() => ({ transform: [{ translateY: -Math.min(profile, headerY.value) }] }));
   const underline = useAnimatedStyle(() => ({ transform: [{ translateX: (Math.max(0, Math.min(2, position.value)) + 0.5) * size.width / 3 - 12 }] }));
   return <View style={ui.screen}>
-    <View style={styles.topbar}><View style={{ flex: 1 }} /><Pressable accessibilityRole="button" accessibilityLabel="搜索我的内容" onPress={onSearch} style={({ pressed }) => [styles.topAction, pressed && styles.pressed]}><Ionicons name="search-outline" size={22} color={c.secondary} /></Pressable><Pressable accessibilityRole="button" accessibilityLabel="更多" onPress={onMore} style={({ pressed }) => [styles.topAction, pressed && styles.pressed]}><Ionicons name="menu-outline" size={24} color={c.secondary} /></Pressable></View>
     <View style={styles.viewport} onLayout={event => { const { width, height } = event.nativeEvent.layout; if (width > 0 && height > 0) setSize(before => before.width === width && before.height === height ? before : { width, height }); }}>
       {profile > 0 && size.width > 0 && <Animated.ScrollView ref={horizontal} horizontal pagingEnabled directionalLockEnabled bounces={false} showsHorizontalScrollIndicator={false} scrollEnabled={interactive && !horizontalLocked} scrollEventThrottle={16} onScroll={horizontalScroll}
         onScrollBeginDrag={() => { target.current = null; align(); setPrepared(true); }} onScrollEndDrag={event => { const x = event.nativeEvent.contentOffset.x; if (Math.abs(x / size.width - Math.round(x / size.width)) < 0.002) commit(x, false); }} onMomentumScrollEnd={event => commit(event.nativeEvent.contentOffset.x, true)}>
@@ -102,17 +100,15 @@ export function MeScreen({ visible, onOpen, onImport, onSearch, onMore }: { visi
           pager={{ page: index, enabled: interactive && selected === index, list: lists[index], offsets, collapses, leader, headerY, header: profile + TAB_HEIGHT, viewport: size.height, onDrag: cancelDrive, onMetrics: height => { const next = [...limits.value]; next[index] = Math.max(0, height - size.height); limits.value = next; }, onHorizontalLock: locked => { setHorizontalLocked(locked); if (!locked) select(index); } }} /></View>)}
       </Animated.ScrollView>}
       <GestureDetector gesture={headerPan}><Animated.View style={[styles.header, headerStyle]}>
-        <View onLayout={event => { const height = event.nativeEvent.layout.height; if (height > 0) setProfile(height); }}><MyProfile />{error && <Pressable onPress={() => setRetry(value => value + 1)}><Text style={ui.error}>{error}</Text></Pressable>}</View>
+        <View onLayout={event => { const height = event.nativeEvent.layout.height; if (height > 0) setProfile(height); }}><MyProfile onSearch={onSearch} onMore={onMore} />{error && <Pressable onPress={() => setRetry(value => value + 1)}><Text style={ui.error}>{error}</Text></Pressable>}</View>
         <View style={styles.tabs}>{sources.map((source, index) => <Category key={source} index={index} count={totals[source]} selected={selected === index} position={position} onPress={() => select(index)} />)}<Animated.View pointerEvents="none" style={[styles.underline, underline]} /></View>
       </Animated.View></GestureDetector>
     </View>
   </View>;
 }
 const styles = StyleSheet.create({
-  topbar: { height: 52, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, gap: 8 },
-  topAction: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: c.soft, borderWidth: 1, borderColor: c.line }, pressed: { opacity: 0.6 },
   viewport: { flex: 1, overflow: 'hidden' }, header: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 5, backgroundColor: c.background },
   tabs: { height: TAB_HEIGHT, flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.line },
-  category: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6, paddingBottom: 5 }, label: { fontSize: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  underline: { position: 'absolute', left: 0, bottom: 5, width: 24, height: 3, borderRadius: 2, backgroundColor: c.accent },
+  category: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6, paddingBottom: 5 }, label: { fontSize: 16, fontWeight: '600' }, count: { fontVariant: ['tabular-nums'], fontWeight: '400', fontSize: 12, color: c.muted },
+  underline: { position: 'absolute', left: 0, bottom: 0, width: 24, height: 3, borderRadius: 2, backgroundColor: c.accent },
 });

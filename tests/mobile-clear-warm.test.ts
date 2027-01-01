@@ -1,7 +1,6 @@
 import { equal } from 'node:assert/strict';
 import { test } from 'node:test';
 import { panClamp, pinchClearIntent } from '../src/mobile/pinch.ts';
-import { warmupAllowed } from '../src/mobile/model.ts';
 
 test('双指张开进入清屏，双指捏合退出清屏，中间地带不动作', () => {
   // 没有清屏时：只有明显张开才进入，轻微抖动不算。
@@ -33,11 +32,4 @@ test('放大后单指拖动跟着走，拖到边界停住', () => {
   equal(panClamp(0, 0, 60, 60, 1, 400, 800).y, 0);
   // 异常值不把画面甩飞。
   equal(panClamp(Number.NaN, 0, 10, 10, 2, 400, 800).x, 0);
-});
-
-test('移动预热开着时任何网络都预热，关掉时只认 Wi-Fi', () => {
-  equal(warmupAllowed(true, true), true);
-  equal(warmupAllowed(true, false), true);
-  equal(warmupAllowed(false, true), true);
-  equal(warmupAllowed(false, false), false);
 });

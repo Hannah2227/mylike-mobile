@@ -38,7 +38,7 @@ export const MediaSlot = memo(function MediaSlot({ id, current, active, preload,
   useEffect(() => {
     if (!needed || data) return;
     const abort = new AbortController(); setError(null);
-    void loadPlaybackMedia(id, abort.signal, store).then(value => { if (!abort.signal.aborted) setData(value); })
+    void loadPlaybackMedia(id, abort.signal, store, attempt > 0).then(value => { if (!abort.signal.aborted) setData(value); })
       .catch(failure => {
         if (abort.signal.aborted) return;
         preloadFailed.current = !currentRole.current;
@@ -67,7 +67,7 @@ export const MediaSlot = memo(function MediaSlot({ id, current, active, preload,
   const uri = data && 'candidates' in data ? data.candidates[candidate] : undefined;
   const size = data && 'candidates' in data ? data.size : undefined;
   const exhausted = Boolean(data && 'candidates' in data && !uri);
-  const unavailable = exhausted || Boolean(error?.unavailable);
+  const unavailable = Boolean(error?.unavailable) || (exhausted && attempt > 0);
   const failure = error?.message || (exhausted ? '媒体地址暂不可播放，请重新取链。' : '');
   const lastPreloadRequest = useRef(0);
   useEffect(() => {
@@ -166,6 +166,7 @@ function Video({ id, uri, current, active, width, height, sourceSize, allowZoom,
     onTime(id, currentTime, player.duration, false);
   });
   useEventListener(player, 'playingChange', ({ isPlaying }) => {
+    if (__DEV__ && isPlaying) videoPlayback.playing(player);
     if (!videoPlayback.owns(player)) return;
     if (isPlaying) stallProbe?.resume();
     else stallProbe?.interrupt(player.currentTime, player.bufferedPosition, player.status === 'loading');
@@ -173,6 +174,10 @@ function Video({ id, uri, current, active, width, height, sourceSize, allowZoom,
   useEventListener(player, 'playToEnd', () => {
     if (!videoPlayback.owns(player)) return;
     if (videoPlayback.looping()) return;
+    if (!videoPlayback.canAdvance(player)) {
+      if (!player.playing) videoPlayback.replay(id);
+      return;
+    }
     // 交给 feed 决定翻下一条；翻不出去就原地重播，不能停在片尾黑屏等暂停。
     if (onEnd()) { videoPlayback.end(player); return; }
     if (!videoPlayback.replay(id)) onPause();
