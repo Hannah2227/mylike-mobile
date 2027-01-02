@@ -41,7 +41,7 @@ jobs:
             ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
           fi
           # Expo's generated Release build uses its bundled debug certificate for local testing.
-          ./gradlew :app:assembleRelease --no-daemon --max-workers=2
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --max-workers=2
       - name: Verify and package the APK
         run: |
           apk="android/app/build/outputs/apk/release/app-release.apk"
@@ -53,9 +53,12 @@ jobs:
           unzip -p "$apk" assets/index.android.bundle > "$RUNNER_TEMP/mylike-android.bundle"
           test -s "$RUNNER_TEMP/mylike-android.bundle"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/mylike-apk-files"
-          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
-            grep -Fx "lib/$abi/libreactnative.so" "$RUNNER_TEMP/mylike-apk-files"
-          done
+          grep -Fx 'lib/arm64-v8a/libreactnative.so' "$RUNNER_TEMP/mylike-apk-files"
+          abis=$(awk -F/ '$1 == "lib" && NF >= 3 {print $2}' "$RUNNER_TEMP/mylike-apk-files" | sort -u)
+          test "$abis" = arm64-v8a
+          bytes=$(stat -c %s "$apk")
+          echo "::notice::ARM64 APK size: $bytes bytes"
+          echo "ARM64 APK size: $bytes bytes" >> "$GITHUB_STEP_SUMMARY"
           mkdir -p "$output"
           cp "$apk" "$output/MyLike-android-test.apk"
           cd "$output"
